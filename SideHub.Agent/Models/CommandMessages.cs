@@ -305,6 +305,10 @@ public class PtyGitPlaceMessage
     /// <summary>The folder is a linked worktree, not the repository's main checkout.</summary>
     [JsonPropertyName("worktree")]
     public bool Worktree { get; init; }
+
+    /// <summary>No uncommitted change, untracked files included; null when not known (outside a repository, git did not answer).</summary>
+    [JsonPropertyName("clean")]
+    public bool? Clean { get; init; }
 }
 
 /// <summary>

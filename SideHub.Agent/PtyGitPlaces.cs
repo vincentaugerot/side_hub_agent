@@ -6,8 +6,9 @@ namespace SideHub.Agent;
 
 /// <summary>
 /// Keeps the backend told where each terminal works (<c>pty.git-place</c>): the repository its folder is in, the branch
-/// checked out there, and whether that checkout is a linked worktree (the task queue's, doc 71) rather than the main
-/// one. Read in the folder the PTY was started in. Sent after its <c>pty.started</c>, again at each connection, after
+/// checked out there, whether that checkout is a linked worktree (the task queue's, doc 71) rather than the main
+/// one, and whether it has uncommitted changes (the backend offers to skip a blocked queued task only on a clean folder,
+/// else the next task would start on them). Read in the folder the PTY was started in. Sent after its <c>pty.started</c>, again at each connection, after
 /// each turn of its CLI and every <see cref="PollInterval"/>, only when it changed (a branch switched by hand).
 /// </summary>
 public sealed class PtyGitPlaces(
@@ -76,6 +77,7 @@ public sealed class PtyGitPlaces(
             Branch = place.Branch,
             Head = place.Head,
             Worktree = place.Worktree,
+            Clean = place.Clean,
         };
         var json = JsonSerializer.Serialize(message);
         await _refreshLock.WaitAsync(ct);
@@ -86,7 +88,7 @@ public sealed class PtyGitPlaces(
             if (await send(message, ct))
             {
                 _sent[ptySessionId] = json;
-                log($"Git place of PTY {ptySessionId}: {(place.Repository ? $"{place.Branch ?? $"detached at {place.Head}"}{(place.Worktree ? " (worktree)" : "")}" : "not a repository")} in {place.Directory}");
+                log($"Git place of PTY {ptySessionId}: {(place.Repository ? $"{place.Branch ?? $"detached at {place.Head}"}{(place.Worktree ? " (worktree)" : "")}{(place.Clean == false ? ", uncommitted changes" : "")}" : "not a repository")} in {place.Directory}");
             }
         }
         finally
@@ -103,7 +105,8 @@ public sealed class PtyGitPlaces(
     /// <param name="Directory">The repository's top folder, or the terminal's folder when it is not in one.</param>
     /// <param name="Branch">Null when HEAD is detached (then <paramref name="Head"/> is its short sha) or outside a repository.</param>
     /// <param name="Worktree">The folder is a linked worktree (<c>git worktree add</c>), not the repository's main checkout.</param>
-    public sealed record Place(string Directory, bool Repository, string? Branch, string? Head, bool Worktree);
+    /// <param name="Clean">No uncommitted change, untracked files included; null outside a repository or when git did not answer.</param>
+    public sealed record Place(string Directory, bool Repository, string? Branch, string? Head, bool Worktree, bool? Clean = null);
 
     /// <summary>Where <paramref name="directory"/> stands in git; null when git could not answer (missing, timed out).</summary>
     public static async Task<Place?> ReadAsync(string directory, CancellationToken ct)
@@ -135,7 +138,10 @@ public sealed class PtyGitPlaces(
                 return null;
             head = sha.Succeeded && sha.Output.Trim() is { Length: > 0 } s ? s : null;
         }
-        return new Place(top, true, branch, head, worktree);
+        // Without optional locks: a poll never takes index.lock while the terminal's CLI runs git
+        var status = await GitCommand.RunAsync(directory, QueryTimeout, ["--no-optional-locks", "status", "--porcelain"], ct: ct);
+        bool? clean = status is { Succeeded: true } ? string.IsNullOrWhiteSpace(status.Output) : null;
+        return new Place(top, true, branch, head, worktree, clean);
     }
 
     private static bool SamePath(string a, string b)

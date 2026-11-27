@@ -89,6 +89,26 @@ public sealed class PtyGitPlacesTests : IDisposable
     }
 
     [Fact]
+    public async Task A_folder_is_clean_until_a_change_or_an_untracked_file_appears()
+    {
+        if (!GitAvailable)
+            return;
+        InitWithCommit();
+
+        Assert.True((await PtyGitPlaces.ReadAsync(Work, CancellationToken.None))!.Clean);
+
+        File.WriteAllText(Path.Combine(Work, "notes.txt"), "new");
+        Assert.False((await PtyGitPlaces.ReadAsync(Work, CancellationToken.None))!.Clean);
+
+        File.Delete(Path.Combine(Work, "notes.txt"));
+        File.WriteAllText(Path.Combine(Work, "readme.txt"), "changed");
+        Assert.False((await PtyGitPlaces.ReadAsync(Work, CancellationToken.None))!.Clean);
+
+        var plain = Directory.CreateDirectory(Path.Combine(_root.FullName, "plain")).FullName;
+        Assert.Null((await PtyGitPlaces.ReadAsync(plain, CancellationToken.None))!.Clean);
+    }
+
+    [Fact]
     public async Task A_place_is_sent_again_only_when_it_changed_or_after_a_reconnection()
     {
         if (!GitAvailable)
@@ -106,10 +126,20 @@ public sealed class PtyGitPlacesTests : IDisposable
         Assert.Equal(2, sent.Count);
         Assert.Equal("feature", sent[1].Branch);
         Assert.Equal("pty-1", sent[1].PtySessionId);
+        Assert.True(sent[1].Clean);
+
+        // A change made by the CLI is told too: the backend no longer offers to skip its task
+        File.WriteAllText(Path.Combine(Work, "readme.txt"), "changed");
+        await places.RefreshAsync("pty-1", Work, CancellationToken.None);
+        Assert.Equal(3, sent.Count);
+        Assert.False(sent[2].Clean);
+        File.WriteAllText(Path.Combine(Work, "readme.txt"), "initial");
+        await places.RefreshAsync("pty-1", Work, CancellationToken.None);
+        Assert.Equal(4, sent.Count);
 
         places.Forget("pty-1");
         await places.RefreshAsync("pty-1", Work, CancellationToken.None);
-        Assert.Equal(3, sent.Count);
+        Assert.Equal(5, sent.Count);
     }
 
     // Temp folders can sit behind a symlink (macOS /var): compare the real paths.
