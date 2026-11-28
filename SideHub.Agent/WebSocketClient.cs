@@ -2558,6 +2558,18 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
             var rows = message.Rows ?? 30;
             var cwd = ResolvePtyWorkingDirectory(message.WorkingDirectory, ptySessionId);
 
+            // A run's CLI would start, then fail on an MCP server whose command is not installed here: refused before
+            // anything is set up, with the server and the command, so the user reads what to install and where.
+            if (await McpCommandCheck.MissingAsync(message.McpServers, McpCommandCheck.IsFoundAsync, ct) is { } missing)
+            {
+                Log($"PTY {ptySessionId} not started: {missing}");
+                await TrySendAsync(new PtyStartRefusedMessage
+                {
+                    PtySessionId = ptySessionId, Reason = PtyStartRefusedMessage.McpCommandMissing, Detail = missing,
+                }, ct);
+                return;
+            }
+
             // A run of a local test execution (doc 73) plays the application this agent starts, in the folder of the
             // queue's work as it is, and runs there too. Waiting for it to answer can take minutes (the backend waits
             // 5 for these runs): nothing of the PTY is set up before, so a refusal leaves nothing behind.

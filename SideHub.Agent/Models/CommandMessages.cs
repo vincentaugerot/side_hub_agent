@@ -322,6 +322,9 @@ public class PtyStartRefusedMessage
     public const string AgentUpdating = "agent-updating";
     /// <summary>The application a run of a local test execution plays could not be made ready (<see cref="Detail"/> says why).</summary>
     public const string TestAppFailed = "test-app-failed";
+    /// <summary>The command of a stdio MCP server of the run is not found on this machine (<see cref="Detail"/> names the
+    /// server and the command): the CLI would start and fail on it.</summary>
+    public const string McpCommandMissing = "mcp-command-missing";
 
     [JsonPropertyName("type")]
     public string Type => "pty.start-refused";

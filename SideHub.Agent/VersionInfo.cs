@@ -323,6 +323,12 @@ public static partial class VersionInfo
     private static async Task<string?> ProbeVersionAsync(string cli, CancellationToken ct) =>
         await RunCliAsync($"{cli} --version", ct) is { ExitCode: 0 } result ? ParseVersion(result.Stdout) : null;
 
+    /// <summary>Whether a login shell finds <paramref name="name"/> on its PATH (nvm, ~/.local/bin…), as the CLIs of a PTY
+    /// do; null when the shell could not answer. <paramref name="name"/> must be a plain program name: it is typed in a
+    /// command line.</summary>
+    public static async Task<bool?> FoundByShellAsync(string name, CancellationToken ct) =>
+        await RunCliAsync($"command -v -- {name}", ct) is { } result ? result.ExitCode == 0 : null;
+
     /// <summary>Runs a CLI command line; null when it could not run or timed out.</summary>
     private static async Task<(int ExitCode, string Stdout, string Stderr)?> RunCliAsync(string commandLine, CancellationToken ct)
     {
