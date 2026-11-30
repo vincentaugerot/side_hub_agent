@@ -7,13 +7,18 @@ namespace SideHub.Agent;
 /// Whether the stdio MCP servers of a run can start on this machine: the CLI spawns their command, which must be found.
 /// Checked at <c>pty.start</c>, so a run whose server cannot start is refused at once with the server and its command
 /// (<c>pty.start-refused</c>, <see cref="PtyStartRefusedMessage.McpCommandMissing"/>) instead of a CLI started for
-/// nothing that fails the run in its own words. Only a command surely missing refuses: what cannot be judged passes.
+/// nothing that fails the run in its own words. Only a command surely missing, or a transport name typed as the command,
+/// refuses: what cannot be judged passes.
 /// </summary>
 public static partial class McpCommandCheck
 {
     /// <summary>A program name safe to type in a shell command line.</summary>
     [GeneratedRegex("^[A-Za-z0-9._+@-]{1,128}$")]
     private static partial Regex PlainName();
+
+    /// <summary>Names of MCP transports: typed as the command (<c>stdio</c> in place of <c>npx</c>), the CLI looks for a
+    /// program of that name and the server never starts.</summary>
+    private static readonly string[] TransportNames = ["stdio", "http", "sse"];
 
     /// <summary>The sentence of the refusal for the first stdio server whose command is not found; null when all are.</summary>
     public static async Task<string?> MissingAsync(
@@ -24,6 +29,9 @@ public static partial class McpCommandCheck
             if (server.Transport != "stdio" || string.IsNullOrWhiteSpace(server.Command))
                 continue;
             var command = server.Command.Trim();
+            if (TransportNames.Contains(command, StringComparer.OrdinalIgnoreCase))
+                return $"the server '{server.Name}' has '{command}' as its command, which is the name of a transport, not a program: " +
+                    "its command is the program that starts the server (npx, uvx, docker...).";
             if (!await isFound(command, ct))
                 return $"the server '{server.Name}' runs the command '{command}', which is not found there.";
         }

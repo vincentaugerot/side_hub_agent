@@ -24,6 +24,18 @@ public class McpCommandCheckTests
         Assert.Equal("the server 'railway' runs the command 'railway', which is not found there.", missing);
     }
 
+    [Theory]
+    [InlineData("stdio")]
+    [InlineData(" HTTP ")]
+    [InlineData("sse")]
+    public async Task A_transport_name_typed_as_the_command_is_refused_as_such_even_when_a_program_has_that_name(string command)
+    {
+        var missing = await McpCommandCheck.MissingAsync([Stdio("railway", command)], Installed(command.Trim()), CancellationToken.None);
+
+        Assert.Equal($"the server 'railway' has '{command.Trim()}' as its command, which is the name of a transport, not a program: " +
+            "its command is the program that starts the server (npx, uvx, docker...).", missing);
+    }
+
     [Fact]
     public async Task Nothing_is_missing_when_every_command_is_found_or_there_is_no_stdio_server()
     {
