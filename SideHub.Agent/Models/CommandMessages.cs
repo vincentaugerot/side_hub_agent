@@ -129,6 +129,13 @@ public class IncomingMessage
     [JsonPropertyName("path")]
     public string? Path { get; init; }
 
+    /// <summary><c>prerequisites.check</c>: programs looked up on the PATH, and files of the repository.</summary>
+    [JsonPropertyName("commands")]
+    public string[]? Commands { get; init; }
+
+    [JsonPropertyName("files")]
+    public string[]? Files { get; init; }
+
     [JsonPropertyName("data")]
     public string? Data { get; init; }
 
@@ -397,6 +404,24 @@ public class CliSessionConversationMessage
 
     [JsonPropertyName("error"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Error { get; init; }
+}
+
+/// <summary>
+/// Answer to <c>prerequisites.check</c> (side_hub doc 78): for each program and each file asked, whether it was found.
+/// </summary>
+public class PrerequisitesResultMessage
+{
+    [JsonPropertyName("type")]
+    public string Type => "prerequisites.result";
+
+    [JsonPropertyName("requestId")]
+    public required string RequestId { get; init; }
+
+    [JsonPropertyName("commands")]
+    public required Dictionary<string, bool> Commands { get; init; }
+
+    [JsonPropertyName("files")]
+    public required Dictionary<string, bool> Files { get; init; }
 }
 
 /// <summary>

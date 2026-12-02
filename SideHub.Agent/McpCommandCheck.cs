@@ -16,6 +16,9 @@ public static partial class McpCommandCheck
     [GeneratedRegex("^[A-Za-z0-9._+@-]{1,128}$")]
     private static partial Regex PlainName();
 
+    /// <summary>Whether <paramref name="command"/> is a bare program name, nothing a shell would read otherwise.</summary>
+    public static bool IsPlainName(string command) => PlainName().IsMatch(command);
+
     /// <summary>Names of MCP transports: typed as the command (<c>stdio</c> in place of <c>npx</c>), the CLI looks for a
     /// program of that name and the server never starts.</summary>
     private static readonly string[] TransportNames = ["stdio", "http", "sse"];
@@ -47,8 +50,11 @@ public static partial class McpCommandCheck
         // A path: an absolute one must exist; a relative one resolves against the folder of the run, not judged here.
         if (command.IndexOfAny(['/', '\\']) >= 0)
             return !Path.IsPathFullyQualified(command) || File.Exists(command);
+        // Windows: the registry PATH too, as the agent's terminals get it (WindowsPath): a tool installed since the
+        // daemon started is found, by this check and by the CLI of the run.
         if (OperatingSystem.IsWindows())
-            return IsFoundOnWindows(command, Environment.GetEnvironmentVariable("PATH"), Environment.GetEnvironmentVariable("PATHEXT"), File.Exists);
+            return IsFoundOnWindows(command, WindowsPath.WithRegistry(Environment.GetEnvironmentVariable("PATH") ?? ""),
+                Environment.GetEnvironmentVariable("PATHEXT"), File.Exists);
         if (ExecutableResolver.Resolve(command) is not null)
             return true;
         if (!PlainName().IsMatch(command))

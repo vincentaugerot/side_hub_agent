@@ -293,7 +293,8 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
         string ptySessionId, IReadOnlyDictionary<string, string>? additionalEnv = null, IReadOnlyCollection<string>? secretKeys = null,
         IReadOnlyList<PtyMcpServer>? mcpServers = null)
     {
-        var currentPath = Environment.GetEnvironmentVariable("PATH") ?? "";
+        // Windows: with the registry PATH, so a tool installed since the daemon started is found (WindowsPath).
+        var currentPath = WindowsPath.WithRegistry(Environment.GetEnvironmentVariable("PATH") ?? "");
         // The folder the agent actually runs from (sidehub-cli ships next to it), not a hard-coded install path.
         var agentLibDir = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
         var wrappersDir = Path.Combine(agentLibDir, "cli-wrappers");
@@ -1961,6 +1962,9 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
                 case "test.script.request":
                     RunInBackground("test.script.request", () => HandleTestScriptRequestAsync(message, ct));
                     break;
+                case "prerequisites.check":
+                    RunInBackground("prerequisites.check", () => HandlePrerequisitesCheckAsync(message, ct));
+                    break;
                 case "cli-session.conversation.request":
                     RunInBackground("cli-session.conversation.request", () => HandleCliSessionConversationRequestAsync(message, ct));
                     break;
@@ -3152,6 +3156,25 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
         var (branch, head) = text.Content is null ? (null, null) : await TestAppHost.ReadHeadAsync(_workingDirectory, ct);
         Log($"Test script {file}: " + (text.Error ?? $"{text.Content!.Length} chars sent"));
         await SendAsync(new TestScriptMessage { RequestId = message.RequestId, File = file, Content = text.Content, Branch = branch, Head = head, Error = text.Error }, ct);
+    }
+
+    /// <summary>
+    /// Whether this machine has the prerequisites of a workflow (side_hub doc 78), for its launch dialog: programs on
+    /// the PATH, files of the repository on its default branch.
+    /// </summary>
+    private async Task HandlePrerequisitesCheckAsync(IncomingMessage message, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(message.RequestId))
+        {
+            Log("prerequisites.check ignored: requestId is required");
+            return;
+        }
+        var (commands, files) = await PrerequisitesCheck.CheckAsync(
+            _workingDirectory, message.Commands, message.Files, McpCommandCheck.IsFoundAsync, ct);
+        var missing = commands.Where(c => !c.Value).Select(c => c.Key).Concat(files.Where(f => !f.Value).Select(f => f.Key)).ToList();
+        Log($"Prerequisites checked ({commands.Count} command(s), {files.Count} file(s)): " +
+            (missing.Count == 0 ? "all found" : "missing " + string.Join(", ", missing)));
+        await SendAsync(new PrerequisitesResultMessage { RequestId = message.RequestId, Commands = commands, Files = files }, ct);
     }
 
     /// <summary>
