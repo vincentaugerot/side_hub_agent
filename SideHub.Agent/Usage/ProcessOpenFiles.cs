@@ -1,16 +1,18 @@
 namespace SideHub.Agent.Usage;
 
 /// <summary>
-/// Files a process and its descendants hold open, read from <c>/proc</c> (Linux only). The CLI wrappers
+/// Files a process and its descendants hold open for writing, read from <c>/proc</c> (Linux only). The CLI wrappers
 /// <c>exec</c> the npm launcher, which runs the real binary as a child: the file is usually held by a descendant.
+/// Only writers count: at startup codex 0.172 reads the rollouts of earlier sessions of the machine (other
+/// directories, other agents) read-only, while it holds its own open with <c>O_RDWR|O_APPEND</c>.
 /// </summary>
 public static class ProcessOpenFiles
 {
     public static bool IsSupported(string procRoot = "/proc") => Directory.Exists(Path.Combine(procRoot, "self"));
 
     /// <summary>
-    /// Targets of the open file descriptors of <paramref name="pid"/> and its descendants that match
-    /// <paramref name="filter"/>; null when the process is gone.
+    /// Targets of the file descriptors <paramref name="pid"/> and its descendants hold open for writing that match
+    /// <paramref name="filter"/>; null when the process is gone. A descriptor whose mode cannot be read is kept.
     /// </summary>
     public static IReadOnlyList<string>? Find(int pid, Func<string, bool> filter, string procRoot = "/proc")
     {
@@ -24,7 +26,8 @@ public static class ProcessOpenFiles
             {
                 foreach (var fd in Directory.EnumerateFileSystemEntries(Path.Combine(procRoot, process.ToString(), "fd")))
                 {
-                    if (new FileInfo(fd).LinkTarget is { } target && filter(target) && !files.Contains(target))
+                    if (new FileInfo(fd).LinkTarget is { } target && filter(target) && !files.Contains(target)
+                        && !IsReadOnly(Path.Combine(procRoot, process.ToString(), "fdinfo", Path.GetFileName(fd))))
                         files.Add(target);
                 }
             }
@@ -32,6 +35,28 @@ public static class ProcessOpenFiles
             catch (UnauthorizedAccessException) { /* another user's process */ }
         }
         return files;
+    }
+
+    /// <summary>
+    /// <c>/proc/&lt;pid&gt;/fdinfo/&lt;fd&gt;</c> has a <c>flags:</c> line, in octal: its access mode (the two lowest bits)
+    /// is 0 for <c>O_RDONLY</c>, 1 for <c>O_WRONLY</c>, 2 for <c>O_RDWR</c>. False when it cannot be read.
+    /// </summary>
+    private static bool IsReadOnly(string fdInfo)
+    {
+        try
+        {
+            foreach (var line in File.ReadLines(fdInfo))
+            {
+                if (!line.StartsWith("flags:", StringComparison.Ordinal))
+                    continue;
+                var octal = line["flags:".Length..].Trim();
+                return octal.Length > 0 && octal.All(c => c is >= '0' and <= '7')
+                    && (octal[^1] - '0' & 3) == 0;
+            }
+            return false;
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
     }
 
     private static List<int> SelfAndDescendants(int root, string procRoot)

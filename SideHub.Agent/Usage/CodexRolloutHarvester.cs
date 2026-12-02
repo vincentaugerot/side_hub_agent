@@ -10,8 +10,8 @@ namespace SideHub.Agent.Usage;
 /// Codex has no pre-set session id, so each launch announced by the <c>codex</c> wrapper is tied to its
 /// rollouts in one of two ways:
 /// <list type="bullet">
-/// <item>Observed: the rollouts its process was seen holding open (<see cref="LaunchObservation"/>). Certain,
-/// including a resumed session (counted from the launch on) or a new one opened later (<c>/new</c>).</item>
+/// <item>Observed: the rollouts its process was seen holding open for writing (<see cref="LaunchObservation"/>). Certain,
+/// including a resumed session (written since the launch, counted from it on) or a new one opened later (<c>/new</c>).</item>
 /// <item>Otherwise guessed: the rollout whose <c>session_meta</c> has the same cwd and starts within
 /// <see cref="StartupWindow"/> of the launch, among the rollouts no launch was seen holding. The guess must
 /// be one-to-one: a launch near two rollouts, or a rollout near another launch that could not be observed
@@ -116,8 +116,10 @@ public sealed class CodexRolloutHarvester(string sessionsRoot)
             {
                 if (ReadSessionMeta(file) is not { } meta)
                     continue;
-                var resumed = meta.StartedAt < launch.At - ClockSkew;
-                Own(file, resumed ? launch.At - ClockSkew : DateTimeOffset.MinValue);
+                if (StartedBy(meta, launch.At))
+                    Own(file, DateTimeOffset.MinValue);
+                else if (WrittenSince(file, launch.At))
+                    Own(file, launch.At - ClockSkew); // resumed: counted from the launch on
             }
         }
 
@@ -147,6 +149,42 @@ public sealed class CodexRolloutHarvester(string sessionsRoot)
         }
 
         return owned.Values.ToList();
+    }
+
+    /// <summary>
+    /// The session of a codex launch, among the rollouts its process was seen holding (<see cref="LaunchObservation"/>):
+    /// the first one it started, else the first older one written since the launch (a resumed session). Null while
+    /// there is none: a resumed rollout is only written once the conversation goes on.
+    /// </summary>
+    public static string? SessionOfLaunch(IEnumerable<string> observed, DateTimeOffset launchedAt)
+    {
+        var sessions = observed
+            .Where(f => SessionIdOf(f) is not null)
+            .Select(ReadSessionMeta)
+            .OfType<SessionMeta>()
+            .ToList();
+        return (sessions.FirstOrDefault(s => StartedBy(s, launchedAt))
+                ?? sessions.FirstOrDefault(s => WrittenSince(s.Path, launchedAt)))?.Path;
+    }
+
+    /// <summary>Started by a launch at <paramref name="launchedAt"/>, rather than an earlier session it resumed.</summary>
+    private static bool StartedBy(SessionMeta session, DateTimeOffset launchedAt) =>
+        session.StartedAt >= launchedAt - ClockSkew;
+
+    /// <summary>
+    /// An older rollout the launch's process held is its own (resumed) only if written since: codex also reads the
+    /// rollouts of other sessions of the machine, those of other directories and agents included.
+    /// </summary>
+    private static bool WrittenSince(string rollout, DateTimeOffset launchedAt)
+    {
+        try
+        {
+            return File.GetLastWriteTimeUtc(rollout) >= (launchedAt - ClockSkew).UtcDateTime;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     /// <summary>The limit reached by the run's most recently written rollout (see <see cref="RateLimitOf"/>).</summary>

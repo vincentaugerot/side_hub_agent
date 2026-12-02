@@ -38,6 +38,38 @@ public class ProcessOpenFilesTests : IDisposable
         Assert.Equal(["/s/rollout-a.jsonl", "/s/rollout-b.jsonl"], files.Order());
     }
 
+    /// <summary>Gives the descriptor <paramref name="fd"/> of <paramref name="pid"/> a <c>fdinfo</c>, flags in octal.</summary>
+    private void SetFlags(int pid, int fd, string flags)
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(_proc, pid.ToString(), "fdinfo")).FullName;
+        File.WriteAllText(Path.Combine(dir, fd.ToString()), $"pos:\t0\nflags:\t{flags}\nmnt_id:\t30\nino:\t42\n");
+    }
+
+    [Fact]
+    public void Find_KeepsOnlyTheFilesOpenForWriting()
+    {
+        // codex 0.172 reads earlier sessions' rollouts at startup, and holds its own with O_RDWR|O_APPEND.
+        AddProcess(300, "codex", parent: 1, "/s/rollout-old.jsonl", "/s/rollout-own.jsonl", "/s/rollout-log.jsonl");
+        SetFlags(300, 0, "02100000");   // O_RDONLY|O_LARGEFILE|O_CLOEXEC
+        SetFlags(300, 1, "02102002");   // O_RDWR|O_APPEND|O_LARGEFILE|O_CLOEXEC
+        SetFlags(300, 2, "0102001");    // O_WRONLY|O_APPEND|O_LARGEFILE
+
+        var files = ProcessOpenFiles.Find(300, CodexRolloutHarvester.IsRolloutPath, _proc);
+
+        Assert.Equal(["/s/rollout-log.jsonl", "/s/rollout-own.jsonl"], files!.Order());
+    }
+
+    [Fact]
+    public void Find_KeepsAFileWhoseModeCannotBeRead()
+    {
+        AddProcess(300, "codex", parent: 1, "/s/rollout-a.jsonl", "/s/rollout-b.jsonl");
+        SetFlags(300, 1, "not octal");
+
+        var files = ProcessOpenFiles.Find(300, CodexRolloutHarvester.IsRolloutPath, _proc);
+
+        Assert.Equal(["/s/rollout-a.jsonl", "/s/rollout-b.jsonl"], files!.Order());
+    }
+
     [Fact]
     public void Find_GoneProcess_ReturnsNull()
     {

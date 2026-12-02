@@ -1195,20 +1195,9 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
             && launched.Provider == "codex"
             && ProcessOpenFiles.IsSupported())
         {
-            // Only watch a process of this very PTY: a forged pid could otherwise attribute another
-            // PTY's rollout to this run. Without proof, the harvester falls back to cwd + launch time.
-            if (ProcessEnvironment.Has(launchedPid, "SIDEHUB_PTY_SESSION_ID", ptySessionId))
-            {
-                observation = new LaunchObservation();
-                // Until the process exits, whatever happens to the PTY.
-                RunInBackground("codex rollout watch", () => observation.WatchAsync(
-                    () => ProcessOpenFiles.Find(launchedPid, CodexRolloutHarvester.IsRolloutPath),
-                    CancellationToken.None));
-            }
-            else
-            {
-                Log($"SECURITY: pid {launchedPid} announced on PTY {ptySessionId} is not a process of that PTY; not watched");
-            }
+            observation = new LaunchObservation();
+            var watched = observation;
+            RunInBackground("codex rollout watch", () => WatchCodexLaunchAsync(ptySessionId, launchedPid, watched));
         }
         var at = DateTimeOffset.UtcNow;
         _usageCollector.RecordCliLaunch(ptySessionId, launched.Provider, launched.Cwd, at, observation);
@@ -1222,12 +1211,49 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
         }
     }
 
+    /// <summary>How many times a launched CLI's environment is read while it is empty or unreadable.</summary>
+    private const int EnvironmentReads = 5;
+
+    /// <summary>
+    /// Watches the rollouts a codex launch holds open, until its process exits, whatever happens to the PTY. Only a
+    /// process of this very PTY is watched: a forged pid could otherwise attribute another PTY's rollout to this run.
+    /// Without proof the observation stays empty and never complete, which the harvester and the session announcement
+    /// treat as a launch that cannot be watched: they fall back to cwd + launch time.
+    /// </summary>
+    private async Task WatchCodexLaunchAsync(string ptySessionId, int pid, LaunchObservation observation)
+    {
+        // The launcher announces the pid right after starting it, maybe while the CLI is still in its execve.
+        var (match, bytesRead) = await ProcessEnvironment.CheckAsync(
+            pid, "SIDEHUB_PTY_SESSION_ID", ptySessionId, EnvironmentReads, TimeSpan.FromMilliseconds(100));
+
+        if (match == ProcessEnvironment.Match.Expected)
+        {
+            await observation.WatchAsync(
+                () => ProcessOpenFiles.Find(pid, CodexRolloutHarvester.IsRolloutPath),
+                CancellationToken.None);
+        }
+        else if (match == ProcessEnvironment.Match.Other)
+        {
+            Log($"SECURITY: pid {pid} announced on PTY {ptySessionId} is not a process of that PTY; not watched");
+        }
+        else if (!Directory.Exists($"/proc/{pid}"))
+        {
+            Log($"CLI pid {pid} of PTY {ptySessionId} exited before its environment could be read; not watched");
+        }
+        else
+        {
+            var environ = bytesRead < 0 ? "unreadable" : $"{bytesRead} bytes";
+            Log($"SECURITY: pid {pid} announced on PTY {ptySessionId} has no readable environment after {EnvironmentReads} reads (environ: {environ}); not watched");
+        }
+    }
+
     /// <summary>How long a codex launch is matched to its rollout: codex only writes one once the conversation starts.</summary>
     private static readonly TimeSpan CodexSessionSearch = TimeSpan.FromMinutes(30);
 
     /// <summary>
     /// Codex takes no pre-set session id: tie the launch to its rollout so the PTY can resume it later
-    /// (<c>codex resume &lt;id&gt;</c>). The rollout its process holds open is proof; failing that (Windows, or a pid
+    /// (<c>codex resume &lt;id&gt;</c>). The rollout its process holds open for writing is proof, if it started with the
+    /// launch or was written since (<see cref="CodexRolloutHarvester.SessionOfLaunch"/>); failing that (Windows, or a pid
     /// that cannot be watched), the one new rollout of that directory, when no other codex launch there is still
     /// waiting for its own.
     /// </summary>
@@ -1241,9 +1267,9 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
             while (DateTimeOffset.UtcNow < at + CodexSessionSearch)
             {
                 await Task.Delay(TimeSpan.FromSeconds(3), ct);
-                var rollout = observation?.Files.FirstOrDefault(f => CodexRolloutHarvester.SessionIdOf(f) is not null);
+                var rollout = observation is null ? null : CodexRolloutHarvester.SessionOfLaunch(observation.Files, at);
                 if (rollout is null && observation?.IsComplete == true)
-                    return; // codex exited without starting a session
+                    return; // codex exited without starting or resuming a session
                 if (rollout is null && _pendingCodexLaunches.Values.Count(c => c == cwd) == 1)
                 {
                     var fresh = _codexRollouts!.SessionsStartedIn(cwd, at)

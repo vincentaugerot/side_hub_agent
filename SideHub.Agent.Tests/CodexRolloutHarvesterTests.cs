@@ -209,6 +209,49 @@ public class CodexRolloutHarvesterTests : IDisposable
         Assert.Equal(30000 + 500, Total([model]));
     }
 
+    /// <summary>
+    /// Another session of the machine (another directory, another agent), last written the day before: codex 0.172 reads
+    /// such rollouts at startup.
+    /// </summary>
+    private string ForeignRollout()
+    {
+        var path = _codex.AddRollout(T0.AddDays(-1), "/work/other_repo");
+        File.SetLastWriteTimeUtc(path, T0.AddDays(-1).AddMinutes(11).UtcDateTime);
+        return path;
+    }
+
+    [Fact]
+    public async Task Harvest_ObservedOlderRolloutNotWrittenSinceTheLaunch_IsNotTheRuns()
+    {
+        var foreign = ForeignRollout();
+        var own = _codex.AddRollout(T0.AddSeconds(2), Cwd, "short.jsonl", source: "exec");
+
+        var a = await Observed("run-a", T0, exited: true, foreign, own);
+        Assert.Equal(1000 + 7, Total(Harvester.Harvest(Run([a]))!));
+        Assert.Null(Harvester.Harvest(Run([await Observed("run-b", T0, exited: true, foreign)])));
+    }
+
+    [Fact]
+    public void SessionOfLaunch_IsTheSessionTheLaunchStarted_NotAnOlderOneItOnlyRead()
+    {
+        var foreign = ForeignRollout();
+        var own = _codex.AddRollout(T0.AddSeconds(2), Cwd, "short.jsonl", source: "exec");
+
+        Assert.Equal(own, CodexRolloutHarvester.SessionOfLaunch([foreign, own], T0));
+        Assert.Null(CodexRolloutHarvester.SessionOfLaunch([foreign], T0));
+    }
+
+    [Fact]
+    public void SessionOfLaunch_ResumedSession_OnceWrittenSinceTheLaunch()
+    {
+        var resumed = _codex.AddRollout(T0.AddDays(-1), Cwd);
+        File.SetLastWriteTimeUtc(resumed, T0.AddDays(-1).AddMinutes(11).UtcDateTime);
+        Assert.Null(CodexRolloutHarvester.SessionOfLaunch([resumed], T0));
+
+        File.SetLastWriteTimeUtc(resumed, T0.AddSeconds(40).UtcDateTime);
+        Assert.Equal(resumed, CodexRolloutHarvester.SessionOfLaunch([resumed], T0));
+    }
+
     [Fact]
     public async Task Harvest_ObservedLaunchWithSeveralSessions_AddsThem()
     {
