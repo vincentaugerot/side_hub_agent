@@ -21,7 +21,8 @@ namespace SideHub.Cli.Launch;
 /// <item>gemini: a system settings file outside the repository (<c>GEMINI_CLI_SYSTEM_SETTINGS_PATH</c>, the machine's
 /// own system settings copied in) with these <c>mcpServers</c>, whose <c>$NAME</c> / <c>${NAME}</c> gemini expands;
 /// <c>--allowed-mcp-server-names</c> keeps only them.</item>
-/// <item>copilot: not supported, the servers are left out.</item>
+/// <item>copilot: <c>--additional-mcp-config &lt;json&gt;</c>. Copilot expands <c>$NAME</c> and <c>${NAME}</c> in every
+/// value. Added to the user's own servers (<c>~/.copilot/mcp-config.json</c>): copilot has no strict mode.</item>
 /// </list>
 /// A server a CLI cannot take that way is left out with a warning.
 /// </summary>
@@ -76,7 +77,29 @@ public static partial class McpServers
 
     /// <summary><c>--mcp-config &lt;json&gt; --strict-mcp-config</c>. <c>--mcp-config</c> takes every following argument
     /// up to the next option, so <c>--strict-mcp-config</c> must come right after it.</summary>
-    public static IReadOnlyList<string> ClaudeArguments(IReadOnlyList<Server> servers)
+    public static IReadOnlyList<string> ClaudeArguments(IReadOnlyList<Server> servers) =>
+        ["--mcp-config", ConfigJson(servers), "--strict-mcp-config"];
+
+    // ---- copilot ----
+
+    /// <summary><c>--additional-mcp-config &lt;json&gt;</c>, in the shape claude takes; empty when no server is left.
+    /// Copilot expands every <c>$NAME</c> and <c>${NAME}</c> of the configuration (command arguments, variables, URL
+    /// and headers, seen with copilot 1.0.107): a server with any other '$' is left out.</summary>
+    public static IReadOnlyList<string> CopilotArguments(IReadOnlyList<Server> servers, List<string> warnings)
+    {
+        var kept = new List<Server>();
+        foreach (var server in servers)
+        {
+            if (HasStrayDollar(server))
+                warnings.Add($"copilot: MCP server '{server.Name}' left out: a '$' other than a ${{SECRET}} reference would be expanded by copilot.");
+            else
+                kept.Add(server);
+        }
+        return kept.Count == 0 ? [] : ["--additional-mcp-config", ConfigJson(kept)];
+    }
+
+    /// <summary><c>{"mcpServers":{…}}</c> with a <c>type</c> per server, as claude and copilot read it.</summary>
+    private static string ConfigJson(IReadOnlyList<Server> servers)
     {
         var config = new JsonObject();
         foreach (var server in servers)
@@ -96,7 +119,7 @@ public static partial class McpServers
                     ["headers"] = StringMap(server.Headers),
                 };
         }
-        return ["--mcp-config", new JsonObject { ["mcpServers"] = config }.ToJsonString(), "--strict-mcp-config"];
+        return new JsonObject { ["mcpServers"] = config }.ToJsonString();
     }
 
     // ---- codex ----
@@ -213,7 +236,7 @@ public static partial class McpServers
         foreach (var server in servers)
         {
             // gemini expands every $NAME and ${NAME} of its settings: any other '$' would read the environment.
-            if (StringsOf(server).Any(value => Reference().Replace(value, "").Contains('$')))
+            if (HasStrayDollar(server))
             {
                 warnings.Add($"gemini: MCP server '{server.Name}' left out: a '$' other than a ${{SECRET}} reference would be expanded by gemini.");
                 continue;
@@ -248,6 +271,11 @@ public static partial class McpServers
         : "/etc/gemini-cli/settings.json";
 
     // ---- helpers ----
+
+    /// <summary>A '$' that is not part of a <c>${NAME}</c> reference: a CLI that expands <c>$NAME</c> too would read
+    /// the environment there.</summary>
+    private static bool HasStrayDollar(Server server) =>
+        StringsOf(server).Any(value => Reference().Replace(value, "").Contains('$'));
 
     private static bool HasReference(string value) => value.Contains("${", StringComparison.Ordinal);
 

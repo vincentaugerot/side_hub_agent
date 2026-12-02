@@ -167,6 +167,9 @@ public sealed record CliLaunchPlan(string Cli, IReadOnlyList<string> Arguments, 
                     return null;
                 args.InsertRange(0, gemini.Arguments);
                 return gemini.Settings;
+            case "copilot":
+                args.InsertRange(0, McpServers.CopilotArguments(mcp.Servers, warnings));
+                return null;
             default:
                 warnings.Add($"{cli}: MCP servers {string.Join(", ", mcp.Servers.Select(s => s.Name))} left out: not supported for this CLI.");
                 return null;

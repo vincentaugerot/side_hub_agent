@@ -321,11 +321,53 @@ public class McpServersTests
     // ---- copilot ----
 
     [Fact]
-    public void Copilot_is_told_its_servers_are_left_out()
+    public void Copilot_gets_the_servers_added_to_its_own_with_the_references_untouched()
     {
-        var plan = Plan("copilot", ["-p", "go"], [GitHub]);
+        var plan = Plan("copilot", ["--allow-all", "-p"], [GitHub, Fs], "go");
+
+        Assert.Equal("--additional-mcp-config", plan.Arguments[0]);
+        Assert.Equal(["--session-id", Session, "--allow-all", "-p", "go"], plan.Arguments.Skip(2));
+        Assert.Empty(plan.Warnings);
+
+        var servers = JsonNode.Parse(plan.Arguments[1])!["mcpServers"]!.AsObject();
+        Assert.Equal(["github", "fs"], servers.Select(s => s.Key));
+        Assert.Equal("http", (string?)servers["github"]!["type"]);
+        Assert.Equal("https://api.githubcopilot.com/mcp/", (string?)servers["github"]!["url"]);
+        Assert.Equal("Bearer ${GITHUB_TOKEN}", (string?)servers["github"]!["headers"]!["Authorization"]);
+        Assert.Equal("stdio", (string?)servers["fs"]!["type"]);
+        Assert.Equal("npx", (string?)servers["fs"]!["command"]);
+        Assert.Equal(["-y", "@modelcontextprotocol/server-filesystem", "."], servers["fs"]!["args"]!.AsArray().Select(a => (string?)a));
+        Assert.Equal("${FS_KEY}", (string?)servers["fs"]!["env"]!["FS_KEY"]);
+    }
+
+    [Fact]
+    public void Copilot_leaves_out_a_server_with_a_dollar_it_would_expand()
+    {
+        var server = Fs with { Args = ["--root", "$HOME"] };
+        var plan = Plan("copilot", ["-p", "go"], [server, GitHub]);
+
+        Assert.Contains("'fs'", Assert.Single(plan.Warnings));
+        var servers = JsonNode.Parse(plan.Arguments[1])!["mcpServers"]!.AsObject();
+        Assert.Equal(["github"], servers.Select(s => s.Key));
+    }
+
+    [Fact]
+    public void Copilot_gets_no_option_when_no_server_is_left()
+    {
+        var plan = Plan("copilot", ["-p", "go"], [Fs with { Env = new Dictionary<string, string> { ["HOME_COPY"] = "$HOME" } }]);
 
         Assert.Equal(["--session-id", Session, "-p", "go"], plan.Arguments);
+        Assert.Contains("'fs'", Assert.Single(plan.Warnings));
+    }
+
+    // ---- a CLI without per-invocation servers ----
+
+    [Fact]
+    public void Antigravity_is_told_its_servers_are_left_out()
+    {
+        var plan = Plan("agy", ["-p", "go"], [GitHub]);
+
+        Assert.DoesNotContain(plan.Arguments, a => a.Contains("mcp", StringComparison.OrdinalIgnoreCase));
         Assert.Contains("github", Assert.Single(plan.Warnings));
     }
 }
