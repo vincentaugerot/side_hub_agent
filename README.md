@@ -341,27 +341,39 @@ attestation, and the Windows executables an Authenticode signature: see
 
 ### Root
 
-`setup`, `start`, `restart` and `service` refuse to run as `root`. On a server where you log in as root,
-create an unprivileged user that owns the project:
+`setup`, `start`, `restart` and `service` refuse to run as `root`: SideHub drives the agent's terminals,
+so as root it would control the whole machine.
+
+`install.sh` run as root asks in the terminal how the agent should run:
+
+1. **As a dedicated user** (Linux, recommended): `sidehub` (or `SIDEHUB_AGENT_USER`) is created if needed,
+   with lingering on, its own copy of the agent in `~/.local` (so it updates itself) and of the project
+   (without root's `.sidehub/`). It offers to log in to Claude Code and Codex for that user, configures
+   the agent there and starts it. Git push uses that user's credentials, to set up for it.
+2. **As root**: you accept that SideHub controls the machine.
+3. **Cancel**.
+
+Root's answer is kept in `~/.sidehub/allow-root`: later commands, the boot entry and updates run as root
+without the flag. Delete the file to have the agent refuse root again.
+
+With no terminal to ask in (cloud-init, CI), `install.sh` installs the binaries without configuring the
+agent. Pass `--allow-root` once (or set `SIDEHUB_ALLOW_ROOT=1`) to accept root without the question:
 
 ```bash
-adduser sidehub                     # useradd -m -s /bin/bash sidehub on some distros
+ curl -fsSL https://api.sidehub.io/agent/install.sh | SIDEHUB_SETUP_TOKEN=<token> SIDEHUB_ALLOW_ROOT=1 bash
+sidehub-agent start -d --allow-root
+```
+
+By hand, as an unprivileged user that owns the project:
+
+```bash
+useradd -m -s /bin/bash sidehub     # adduser sidehub on some distros
 loginctl enable-linger sidehub      # its services start at boot, without a login
 su - sidehub                        # then, as sidehub (claude / codex installed and logged in for it):
 git clone <your repository> && cd <it>
 sidehub-agent setup --token-stdin
 sidehub-agent service install
 ```
-
-If you really mean it, pass `--allow-root` (or set `SIDEHUB_ALLOW_ROOT=1`): SideHub then controls the
-whole machine.
-
-```bash
-sidehub-agent start -d --allow-root
- curl -fsSL https://api.sidehub.io/agent/install.sh | SIDEHUB_SETUP_TOKEN=<token> SIDEHUB_ALLOW_ROOT=1 bash
-```
-
-`install.sh` run as root without `--allow-root` installs the binaries but does not configure the agent.
 
 ### Update
 
@@ -496,7 +508,7 @@ Commands:
   help              Show help
 
 Options:
-  --allow-root      Allow setup/start/restart/service as root (refused by default)
+  --allow-root      Allow setup/start/restart/service as root (refused by default; kept in ~/.sidehub/allow-root)
 ```
 
 Logs are in `.sidehub/run/sidehub-agent.log` (rotated at 10 MB, 3 archives).
@@ -677,8 +689,8 @@ outbound HTTPS/WebSocket traffic to `api.sidehub.io` is allowed.
 **A CLI does not start in a terminal**: check it is installed for the agent's user (`claude --version`,
 `codex --version`…) and on the `PATH` the agent was started with.
 
-**Daemon won't start**: `sidehub-agent logs --no-follow`. As root, it exits unless `--allow-root` is
-given. A stale PID file is cleaned up by `sidehub-agent status`.
+**Daemon won't start**: `sidehub-agent logs --no-follow`. As root, it exits unless root was allowed
+(`--allow-root` once, or `~/.sidehub/allow-root`). A stale PID file is cleaned up by `sidehub-agent status`.
 
 ## Links
 

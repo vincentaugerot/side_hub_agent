@@ -7,7 +7,9 @@ set -e
 # Usage: curl -fsSL https://api.sidehub.io/agent/install.sh | SIDEHUB_SETUP_TOKEN=<token> bash -s -- [version]
 #   SIDEHUB_SETUP_TOKEN (or --token <token>, visible in ps)  run from the project folder: after installing,
 #   configure this folder for the agent and start it
-#   --allow-root  configure and start it even as root (refused by default: the backend would control the machine)
+#   --allow-root  configure and start it even as root, without asking (the backend then controls the machine)
+#                 As root without it, the script asks in the terminal: a dedicated user (SIDEHUB_AGENT_USER, default
+#                 sidehub, Linux) or root. No terminal to ask in (cloud-init, CI): refused, as the agent does.
 #   --user        install in ~/.local (no sudo); also the fallback when /usr/local isn't writable and sudo is missing
 #                 or refused (account not allowed to use it, wrong password, no terminal to ask it)
 #   --no-node     never install Node.js: stop with the instructions when it is missing or too old
@@ -39,6 +41,8 @@ SUDO=""
 # Written in every install folder: proves a folder is ours before it is wiped on reinstall
 INSTALL_MARKER=".sidehub-agent-install"
 PROJECT_DIR="$(pwd)"
+# The user the agent runs as when the script, run as root, is told to give it one (Linux)
+AGENT_USER="${SIDEHUB_AGENT_USER:-sidehub}"
 USER_PATH="$PATH"
 # pty-helper's node-pty needs it (the onboarding asks for it too)
 MIN_NODE_MAJOR=18
@@ -432,6 +436,179 @@ verify_checksum() {
     echo "✓ SHA256 checksum verified ($asset_name, $tag)"
 }
 
+# Whether questions can be asked: a terminal to read the answer from, even under `curl | bash` (stdin is the script)
+can_ask() {
+    { : < /dev/tty; } 2> /dev/null
+}
+
+# ask <question> <default>: the answer typed in the terminal, the default on Enter
+ask() {
+    local answer=""
+    printf '%s' "$1" > /dev/tty
+    IFS= read -r answer < /dev/tty || answer=""
+    printf '%s' "${answer:-$2}"
+}
+
+# Whether this machine can give the agent a user of its own: Linux with useradd (macOS: by hand)
+can_create_agent_user() {
+    [ "$(uname -s)" = "Linux" ] && command -v useradd > /dev/null 2>&1 && command -v su > /dev/null 2>&1
+}
+
+# As root with a token: how should the agent run? Sets ROOT_CHOICE to user, root or cancel.
+ROOT_CHOICE=""
+choose_how_to_run_as_root() {
+    echo ""
+    echo "⚠️  You are root. SideHub drives the agent's terminals: as root, it controls this whole machine."
+    echo "   How should the agent run?"
+    if can_create_agent_user; then
+        echo "     1) As the user \"$AGENT_USER\" (recommended): created if needed, with its own copy of this project"
+        echo "     2) As root: I accept that SideHub controls this machine"
+        echo "     3) Cancel"
+        case "$(ask "   Your choice [1]: " 1)" in
+            1) ROOT_CHOICE="user" ;;
+            2) ROOT_CHOICE="root" ;;
+            *) ROOT_CHOICE="cancel" ;;
+        esac
+    else
+        echo "     1) As root: I accept that SideHub controls this machine"
+        echo "     2) Cancel, to run it as another user"
+        case "$(ask "   Your choice [2]: " 2)" in
+            1) ROOT_CHOICE="root" ;;
+            *) ROOT_CHOICE="cancel" ;;
+        esac
+    fi
+}
+
+# Runs a command as AGENT_USER, in a login shell (its PATH and HOME), with its systemd user session reachable
+as_agent_user() {
+    local uid
+    uid=$(id -u "$AGENT_USER")
+    su - "$AGENT_USER" -c "export XDG_RUNTIME_DIR=/run/user/$uid; $1"
+}
+
+# Gives the agent a user of its own: AGENT_USER (created when missing), started at boot without a login, with its own
+# copy of the agent (so it can update itself) and of the project. Sets AGENT_HOME, AGENT_DIR, AGENT_BIN.
+AGENT_HOME=""
+AGENT_DIR=""
+AGENT_BIN=""
+prepare_agent_user() {
+    case "$PROJECT_DIR" in
+        /|"$HOME"|/home|/root)
+            echo "❌ Run the command from the project folder: $PROJECT_DIR would be copied whole for $AGENT_USER."
+            exit 1 ;;
+    esac
+
+    stage root-user-failed "couldn't create the user $AGENT_USER"
+    if id "$AGENT_USER" > /dev/null 2>&1; then
+        echo "✓ The user $AGENT_USER exists: the agent runs as it"
+    else
+        useradd -m -s /bin/bash "$AGENT_USER"
+        echo "✓ User $AGENT_USER created"
+    fi
+    AGENT_HOME=$(getent passwd "$AGENT_USER" | cut -d: -f6)
+    if [ -z "$AGENT_HOME" ] || [ ! -d "$AGENT_HOME" ]; then
+        echo "❌ $AGENT_USER has no home folder: give it one (usermod -m -d /home/$AGENT_USER $AGENT_USER), then run the command again."
+        exit 1
+    fi
+    if command -v loginctl > /dev/null 2>&1 && loginctl enable-linger "$AGENT_USER" 2> /dev/null; then
+        echo "✓ Its services start at boot, without a login"
+    fi
+
+    # Its own copy of the agent: a system-wide install belongs to root, the agent could not update itself
+    stage root-user-failed "couldn't copy the agent for $AGENT_USER"
+    local lib="$AGENT_HOME/.local/lib/sidehub-agent" bin="$AGENT_HOME/.local/bin"
+    rm -rf "$lib"
+    mkdir -p "$lib" "$bin"
+    cp -R "$INSTALL_DIR/." "$lib/"
+    ln -sf "$lib/sidehub-agent" "$bin/sidehub-agent"
+    [ -f "$lib/sidehub-cli" ] && ln -sf "$lib/sidehub-cli" "$bin/sidehub-cli"
+    chown -R "$AGENT_USER:" "$AGENT_HOME/.local"
+    AGENT_BIN="$bin/sidehub-agent"
+
+    stage root-user-failed "couldn't copy the project for $AGENT_USER"
+    AGENT_DIR="$AGENT_HOME/$(basename "$PROJECT_DIR")"
+    if [ -e "$AGENT_DIR" ]; then
+        if [ "$(stat -c %U "$AGENT_DIR")" != "$AGENT_USER" ]; then
+            echo "❌ $AGENT_DIR exists and doesn't belong to $AGENT_USER: move it away, then run the command again."
+            exit 1
+        fi
+        echo "✓ $AGENT_DIR exists: the agent works there, as it is"
+    else
+        echo "📁 Copying the project to $AGENT_DIR..."
+        cp -a "$PROJECT_DIR" "$AGENT_DIR"
+        # The configurations of root's agents (their tokens) stay with root
+        rm -rf "$AGENT_DIR/.sidehub"
+        chown -R "$AGENT_USER:" "$AGENT_DIR"
+        echo "✓ Project copied to $AGENT_DIR (owned by $AGENT_USER)"
+    fi
+}
+
+# The CLIs the agent drives, seen as AGENT_USER: offers to log in to the ones installed but logged out
+check_agent_user_clis() {
+    local found=""
+    if as_agent_user "command -v claude" > /dev/null 2>&1; then
+        found="yes"
+        if as_agent_user "claude auth status" > /dev/null 2>&1; then
+            echo "✓ Claude Code is logged in for $AGENT_USER"
+        else
+            case "$(ask "   Claude Code isn't logged in for $AGENT_USER. Log in now? [Y/n]: " y)" in
+                [nN]*) echo "   Later: su - $AGENT_USER, then claude auth login" ;;
+                *) as_agent_user "claude auth login" < /dev/tty > /dev/tty 2>&1 || true ;;
+            esac
+        fi
+    fi
+    if as_agent_user "command -v codex" > /dev/null 2>&1; then
+        found="yes"
+        if as_agent_user "codex login status" > /dev/null 2>&1; then
+            echo "✓ Codex is logged in for $AGENT_USER"
+        else
+            case "$(ask "   Codex isn't logged in for $AGENT_USER. Log in now? [Y/n]: " y)" in
+                [nN]*) echo "   Later: su - $AGENT_USER, then codex login --device-auth" ;;
+                *) as_agent_user "codex login --device-auth" < /dev/tty > /dev/tty 2>&1 || true ;;
+            esac
+        fi
+    fi
+    if ! as_agent_user "command -v node" > /dev/null 2>&1; then
+        echo "⚠️  Node.js isn't on $AGENT_USER's PATH (only on root's): the agent's terminals need it."
+        echo "   Install Node.js ${MIN_NODE_MAJOR} or later for every user (in /usr/local/bin, or from your distribution)."
+    fi
+    if [ -z "$found" ]; then
+        echo "⚠️  Neither Claude Code nor Codex is on $AGENT_USER's PATH: install one as $AGENT_USER (su - $AGENT_USER)."
+        echo "   SideHub shows which CLIs the agent finds once it is connected."
+    fi
+    if as_agent_user "git -C $(printf %q "$AGENT_DIR") remote" 2> /dev/null | grep -q .; then
+        echo "ℹ️  Pushing from the agent uses $AGENT_USER's git credentials (SSH key or credential helper), to set up as $AGENT_USER."
+    fi
+}
+
+# 1 when offer_boot_service will ask about the reboot: setup then leaves that out of its report
+boot_asked() { can_ask && printf 1 || printf 0; }
+
+# offer_boot_service <folder> <agent binary> <user, empty for this one>: asks whether the agent should start again
+# after a reboot (and after a crash), and installs the folder's service if so. No terminal: the command to run.
+offer_boot_service() {
+    local dir="$1" bin="$2" user="$3"
+    echo ""
+    if ! can_ask; then
+        echo "To start it again after a reboot, in ${dir}: sidehub-agent service install"
+        return
+    fi
+    case "$(ask "Start the agent again after a reboot? [Y/n]: " y)" in
+        [nN]*) echo "Later, in ${dir}: sidehub-agent service install"; return ;;
+    esac
+    local code=0
+    if [ -n "$user" ]; then
+        # The user's systemd session comes up with lingering: give it a few seconds
+        local uid i
+        uid=$(id -u "$user")
+        for i in 1 2 3 4 5 6 7 8 9 10; do [ -S "/run/user/$uid/bus" ] && break; sleep 1; done
+        as_agent_user "cd $(printf %q "$dir") && $(printf %q "$bin") service install" || code=$?
+    else
+        (cd "$dir" && "$bin" service install) || code=$?
+    fi
+    [ "$code" -eq 0 ] || echo "⚠️  The agent runs, but won't start again after a reboot: see the message above."
+}
+
 # Download and install
 install() {
     local version="latest"
@@ -566,22 +743,38 @@ install() {
     esac
 
     if [ -n "$token" ] && [ "$(id -u)" -eq 0 ] && [ -z "$allow_root" ]; then
-        # `curl … | sudo bash` with a token: installing system-wide needs root, running the agent must not.
+        # `curl … | sudo bash` with a token: installing system-wide needs root, running the agent should not.
+        # The terminal is asked how the agent should run; without one, refused (the agent would refuse it anyway).
         stage root-refused "install.sh run as root without --allow-root: agent installed, not configured"
-        echo "⛔ Agent installed but not configured: this script runs as root, and the agent refuses to run as root"
-        echo "   (SideHub drives its terminals: as root, it would control the whole machine)."
-        echo ""
-        echo "   Recommended, an unprivileged user that owns the project:"
-        echo "     adduser sidehub                     # once (useradd -m -s /bin/bash sidehub on some distros)"
-        echo "     loginctl enable-linger sidehub      # its services start at boot, without a login"
-        echo "     su - sidehub                        # then, as sidehub (claude / codex installed and logged in for it):"
-        echo "     git clone <your repository> && cd <it>"
-        echo "     sidehub-agent setup --token-stdin   # then paste the token copied from SideHub"
-        echo "     sidehub-agent service install       # start it again after a reboot"
-        echo ""
-        echo "   Or keep root anyway (SideHub then controls this machine): run the same command again"
-        echo "   with --allow-root after the token (or SIDEHUB_ALLOW_ROOT=1)."
-        exit 1
+        if can_ask; then
+            choose_how_to_run_as_root
+        else
+            ROOT_CHOICE="cancel"
+            echo "⛔ Agent installed but not configured: this script runs as root, with no terminal to ask how the agent"
+            echo "   should run (SideHub drives its terminals: as root, it would control the whole machine)."
+        fi
+        case "$ROOT_CHOICE" in
+            root) allow_root="--allow-root" ;;
+            user) ;;
+            *)
+                echo ""
+                echo "   To run it as another user: su - <user>, go to the project, then run the same command."
+                echo "   To keep root anyway (SideHub then controls this machine): run the same command again"
+                echo "   with SIDEHUB_ALLOW_ROOT=1 after the token."
+                exit 1 ;;
+        esac
+    fi
+
+    if [ "$ROOT_CHOICE" = "user" ]; then
+        prepare_agent_user
+        check_agent_user_clis
+        echo "🔗 Configuring the agent in ${AGENT_DIR}, as ${AGENT_USER}..."
+        stage install-setup-failed "sidehub-agent setup failed for the user $AGENT_USER"
+        # The token through stdin, never in a command line (visible in ps)
+        printf '%s\n' "$token" | as_agent_user "cd $(printf %q "$AGENT_DIR") && SIDEHUB_INSTALL_ASKS_BOOT=$(boot_asked) SIDEHUB_API=$(printf %q "$SIDEHUB_API") $(printf %q "$AGENT_BIN") setup --token-stdin"
+        offer_boot_service "$AGENT_DIR" "$AGENT_BIN" "$AGENT_USER"
+        echo "Useful commands, as $AGENT_USER (su - $AGENT_USER): sidehub-agent status · doctor · logs · stop"
+        return
     fi
 
     if [ -n "$token" ]; then
@@ -591,14 +784,13 @@ install() {
         # Token through the environment, not argv: argv is visible to every user in ps.
         stage install-setup-failed "sidehub-agent setup failed after the install"
         local code=0
-        SIDEHUB_API="$SIDEHUB_API" SIDEHUB_SETUP_TOKEN="$token" "$BIN_LINK" setup $allow_root || code=$?
+        SIDEHUB_INSTALL_ASKS_BOOT="$(boot_asked)" SIDEHUB_API="$SIDEHUB_API" SIDEHUB_SETUP_TOKEN="$token" "$BIN_LINK" setup $allow_root || code=$?
         if [ "$code" -ne 0 ]; then
             # Exit code 1: setup ran and reported why, this generic report would replace its detail in SideHub
             if [ "$code" -eq 1 ] && ! version_gt "$SETUP_REPORTS_VERSION" "${TAG#v}"; then FAIL_REASON=""; fi
             exit "$code"
         fi
-        echo ""
-        echo "To start it again after a reboot: sidehub-agent service install $allow_root"
+        offer_boot_service "$PROJECT_DIR" "$BIN_LINK" ""
         echo "Useful commands: sidehub-agent status · sidehub-agent doctor · sidehub-agent logs · sidehub-agent stop"
     else
         echo "To get started, from your project folder:"

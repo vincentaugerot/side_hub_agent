@@ -86,8 +86,10 @@ silently do. They are not a security boundary against a compromised backend.
   instead.
 - **No root by default**: on Linux and macOS, `setup`, `start`, `restart` and the daemon refuse to
   run with effective UID 0: as root, the backend would control the whole machine. `--allow-root`
-  (or `SIDEHUB_ALLOW_ROOT=1`) overrides it and logs a warning. `install.sh` run as root (`curl … |
-  sudo bash`) installs the binaries but does not configure or start the agent. Service templates
+  (or `SIDEHUB_ALLOW_ROOT=1`) overrides it and logs a warning; the consent is kept in root's
+  `~/.sidehub/allow-root` (0600) until deleted. `install.sh` run as root (`curl … | sudo bash`) asks in
+  the terminal: a dedicated user (created, with its own copy of the project) or root; with no terminal
+  it installs the binaries but does not configure or start the agent. Service templates
   for an unprivileged user ship in `contrib/` (systemd unit with `NoNewPrivileges`,
   `ProtectSystem=full`, `PrivateTmp`…, and a per-user launchd agent).
 - **Opt-out switches**: `command.execute` and file writes can be turned off per agent.

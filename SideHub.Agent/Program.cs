@@ -42,12 +42,23 @@ static async Task<int> RunCommand(string[] args, string baseDirectory, Cancellat
 
     if (RootPolicy.IsCurrentUserRoot() && RootPolicy.IsGuarded(command))
     {
-        var refusal = RootPolicy.Check(command, args, isRoot: true, Environment.GetEnvironmentVariable(RootPolicy.AllowEnvVar));
+        var consentKept = File.Exists(RootPolicy.ConsentPath);
+        var refusal = RootPolicy.Check(command, args, isRoot: true, Environment.GetEnvironmentVariable(RootPolicy.AllowEnvVar), consentKept);
         if (refusal != null)
         {
             Console.WriteLine($"[SideHub] Error: {refusal}");
             await DiagnosticReporter.ReportRootRefusalAsync(command, args, baseDirectory);
             return 1;
+        }
+        // Allowed explicitly: kept, so the next commands, the boot entry and updates need no flag
+        if (!consentKept)
+        {
+            try { RootPolicy.KeepConsent(RootPolicy.ConsentPath); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (command != "--foreground-daemon")
+                    Console.WriteLine($"[SideHub] Could not keep root's consent in {RootPolicy.ConsentPath}: {ex.Message}");
+            }
         }
         if (command != "--foreground-daemon") // its stdout is discarded: it logs the warning itself
             Console.WriteLine($"[SideHub] {RootPolicy.Warning}");
@@ -147,17 +158,18 @@ static async Task<int> SetupAndStart(string[] args, string baseDirectory, string
         : await Commands.Start(baseDirectory, daemon: true, ct);
     if (code != 0) return code;
     // The install command ends on what the agent will run, and with which sign-in: no model key goes to SideHub
+    // install.sh asks right after whether the agent should start again after a reboot: no report of it here
     Console.WriteLine();
-    return await HandleDoctor(baseDirectory, ct);
+    return await HandleDoctor(baseDirectory, ct, rebootReport: Environment.GetEnvironmentVariable("SIDEHUB_INSTALL_ASKS_BOOT") != "1");
 }
 
 /// <summary>The CLIs the agent runs, the agents that lost SideHub, whether they come back after a reboot of the machine,
 /// then whether a Mac sleeps.</summary>
-static async Task<int> HandleDoctor(string baseDirectory, CancellationToken ct)
+static async Task<int> HandleDoctor(string baseDirectory, CancellationToken ct, bool rebootReport = true)
 {
     var code = await CliReport.PrintAsync(ct);
     ConnectionReport.Print(baseDirectory);
-    AgentService.PrintRebootReport(baseDirectory);
+    if (rebootReport) AgentService.PrintRebootReport(baseDirectory);
     AgentService.PrintSleepReport();
     return code;
 }

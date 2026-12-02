@@ -47,4 +47,35 @@ public class RootPolicyTests
     {
         Assert.Null(RootPolicy.Check("setup", ["setup"], isRoot: false, envValue: null));
     }
+
+    [Fact]
+    public void Consent_kept_on_the_machine_lets_root_run_without_the_flag()
+    {
+        Assert.Null(RootPolicy.Check("start", ["start", "-d"], isRoot: true, envValue: null, consentKept: true));
+        Assert.Null(RootPolicy.Check("--foreground-daemon", ["--foreground-daemon", "/r/log", "/r/pid"], isRoot: true, envValue: null, consentKept: true));
+    }
+
+    [Fact]
+    public void Consent_is_written_private_and_kept_as_is_once_there()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "sidehub-root-" + Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(dir, ".sidehub", "allow-root");
+        try
+        {
+            RootPolicy.KeepConsent(path);
+            Assert.True(File.Exists(path));
+            if (!OperatingSystem.IsWindows())
+            {
+                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(Path.GetDirectoryName(path)!));
+            }
+            File.WriteAllText(path, "given earlier\n");
+            RootPolicy.KeepConsent(path);
+            Assert.Equal("given earlier\n", File.ReadAllText(path));
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
 }
