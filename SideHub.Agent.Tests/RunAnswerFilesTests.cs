@@ -75,6 +75,14 @@ public sealed class RunAnswerFilesTests : IDisposable
     }
 
     [Fact]
+    public void An_agent_that_never_launched_a_run_has_nothing_to_delete()
+    {
+        Assert.False(Directory.Exists(_files.Folder));
+
+        Assert.True(_files.Delete(Pty));
+    }
+
+    [Fact]
     public void Only_a_valid_pty_session_id_names_a_file() =>
         Assert.Null(_files.Prepare("../../etc/passwd", out _));
 }

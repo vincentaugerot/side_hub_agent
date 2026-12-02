@@ -63,12 +63,17 @@ public sealed class RunAnswerFiles(string folder)
         return string.IsNullOrWhiteSpace(text) ? null : text.Trim();
     }
 
-    /// <summary>Deletes the PTY's answer file; false when it is still there.</summary>
+    /// <summary>Deletes the PTY's answer file; false when it is still there. A missing folder (an agent that never
+    /// launched a run, so never called <see cref="Prepare"/>) holds nothing to delete.</summary>
     public bool Delete(string ptySessionId)
     {
         try
         {
             File.Delete(PathFor(ptySessionId));
+            return true;
+        }
+        catch (DirectoryNotFoundException)
+        {
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
