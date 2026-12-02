@@ -116,6 +116,9 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
     private readonly PeerReviewCheckout _peerReviews;
     // Where the tasks of the queue run (doc 71), out of the folder the user works in.
     private readonly QueueWorktree _queueWorktree;
+    private readonly TaskWorktrees _taskWorktrees;
+    /// <summary>The runs working in a task's worktree, by PTY: released when they end (their branch is freed).</summary>
+    private readonly ConcurrentDictionary<string, (string Path, string? RunId)> _ptyTaskWorktrees = new();
     // The commits of the agent's branch not pushed yet (git.outgoing), and the push confirmed from SideHub.
     private readonly OutgoingCommitsReporter _outgoing;
     // Where the default branch is on origin (git.default-branch): the repository card is refreshed from it.
@@ -223,6 +226,7 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
             new PendingRunCapturesStore(Path.Combine(pendingDirectory, "captures")), TrySendAsync, ReadSeenImages, Log);
         _peerReviews = new PeerReviewCheckout(_fifoAgentKey, _reviews, Log);
         _queueWorktree = new QueueWorktree(_fifoAgentKey, Log);
+        _taskWorktrees = new TaskWorktrees(_fifoAgentKey, Log);
         // The queue's work is pushed from its worktree once there is one; before, from the agent's folder.
         _outgoing = new OutgoingCommitsReporter(
             () => _queueWorktree.Exists ? (_queueWorktree.Path, true) : (workingDirectory, false), TrySendAsync, Log,
@@ -1965,6 +1969,9 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
                     break;
                 // A local test execution is over (finished, canceled or in error): its application is stopped, and a
                 // start of it still waiting gives up. Off the loop: killing its processes takes a moment.
+                case "task.worktrees.active":
+                    RunInBackground("task.worktrees.active", () => HandleTaskWorktreesActiveAsync(message, ct));
+                    break;
                 case "test.app.stop":
                     if (Guid.TryParse(message.ExecutionId, out var endedExecution))
                         RunInBackground("test.app.stop", () => _testApp.StopAsync(endedExecution, "its execution is over"));
@@ -2654,6 +2661,33 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
                 try { await _outgoing.RefreshAsync(ct); }
                 catch (Exception ex) when (ex is not OperationCanceledException) { Log($"Outgoing commits not read before PTY {ptySessionId}: {ex.Message}"); }
             }
+            // A step of a workflow execution that leads a task works in that task's worktree, kept from one step to the
+            // next, never in the folder the developer works in: its review shows the ticket's work alone. Its branch is
+            // checked out there for the run only; checked out elsewhere, the run is refused with where.
+            else if (checkout is null && localTest is null
+                     && message.AdditionalEnv?.GetValueOrDefault(QueueWorktree.PlaceVariable) == TaskWorktrees.TaskPlace
+                     && message.AdditionalEnv?.GetValueOrDefault(TaskIdVariable) is { Length: > 0 } worktreeTaskId)
+            {
+                var prepared = await _taskWorktrees.PrepareAsync(_workingDirectory, worktreeTaskId, ct);
+                if (prepared.Refusal is { } refusal)
+                {
+                    await TrySendAsync(new PtyStartRefusedMessage
+                    {
+                        PtySessionId = ptySessionId, Reason = PtyStartRefusedMessage.TaskWorktreeRefused, Detail = refusal,
+                    }, ct);
+                    CleanupNotifyFifo(ptySessionId);
+                    return;
+                }
+                if (prepared.Worktree is { } taskWorktree)
+                {
+                    worktree = taskWorktree;
+                    cwd = taskWorktree.Path;
+                    foreach (var (key, value) in _taskWorktrees.TerminalEnvironment(Path.GetFullPath(_workingDirectory), cwd, taskWorktree.Setup))
+                        ptyEnv[key] = value;
+                    _ptyTaskWorktrees[ptySessionId] = (cwd, RunUsageCollector.ResolveRunId(ptySessionId, message.AdditionalEnv)?.ToString());
+                    Log($"PTY {ptySessionId} works for task {worktreeTaskId} in {cwd}{(taskWorktree.Branch.Length > 0 ? $" ({taskWorktree.Branch})" : "")}");
+                }
+            }
 
             // Install the SideHub skill file (CLI commands + drive index) so any LLM
             // CLI launched from this terminal discovers sidehub-cli automatically. Not for a question or peer review
@@ -2757,10 +2791,10 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
                     if (QueueWorktree.SetupLine(shell) is { } setupLine)
                     {
                         await executor.WriteAsync(setupLine, ct);
-                        Log($"PTY {ptySessionId} sets up the queue worktree first");
+                        Log($"PTY {ptySessionId} sets up its worktree first");
                     }
                     else
-                        Log($"PTY {ptySessionId}: the queue worktree setup is not run by {shell}");
+                        Log($"PTY {ptySessionId}: the worktree setup is not run by {shell}");
                 }
                 await SendAsync(session.StartedMessage(ptySessionId, reattached: false), ct);
                 Log($"PTY session {ptySessionId} started");
@@ -2773,6 +2807,7 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
                 Log($"Failed to start PTY {ptySessionId}: {ex.Message}");
                 CleanupNotifyFifo(ptySessionId);
                 _reviews.Abandon(ptySessionId);
+                _ptyTaskWorktrees.TryRemove(ptySessionId, out _);
             }
             return;
         }
@@ -2949,6 +2984,8 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
             // Before the usage: the review reads the CLI's last message while the run is still tracked.
             await _reviews.EndRoundAsync(ptySessionId, trigger, kind: null, CancellationToken.None);
             await _reviews.ForgetTerminalAsync(ptySessionId, CancellationToken.None);
+            // After the review's last photo, which reads the ticket's branch: the branch is freed for the developer
+            await ReleaseTaskWorktreeAsync(ptySessionId);
             await _outgoing.RefreshAsync(CancellationToken.None);
             // Before the usage too: the images a run of tests saw are read in the transcripts of the CLI sessions it tracks.
             if (_testRuns.TryGetValue(ptySessionId, out var testRun))
@@ -2961,6 +2998,36 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
                 await _usageCollector.HarvestAsync(ptySessionId, trigger, final: true, CancellationToken.None);
             await _cliSessionUsage.PtyClosedAsync(ptySessionId, trigger, CancellationToken.None);
         });
+    }
+
+    /// <summary>A run in a task's worktree is over: its branch is noted and freed, and SideHub learns where the ticket's
+    /// work is (<c>task.worktree</c>).</summary>
+    private async Task ReleaseTaskWorktreeAsync(string ptySessionId)
+    {
+        if (!_ptyTaskWorktrees.TryRemove(ptySessionId, out var run))
+            return;
+        var othersWorking = _ptyTaskWorktrees.Values.Any(other => QueueWorktree.SamePath(other.Path, run.Path));
+        if (await _taskWorktrees.ReleaseAsync(run.Path, othersWorking, CancellationToken.None) is not { } state)
+            return;
+        await TrySendAsync(new TaskWorktreeMessage
+        {
+            TaskId = state.TaskId, RunId = run.RunId, Path = state.Path, Branch = state.Branch, Head = state.Head,
+        }, CancellationToken.None);
+    }
+
+    /// <summary><c>task.worktrees.active</c>: the tasks still led by a workflow on this agent. The worktrees of the others
+    /// are removed when they hold nothing uncommitted (their branch stays), and those unused for 30 days.</summary>
+    private async Task HandleTaskWorktreesActiveAsync(IncomingMessage message, CancellationToken ct)
+    {
+        if (message.TaskIds is not { } active)
+        {
+            Log("task.worktrees.active ignored: taskIds is required");
+            return;
+        }
+        var removed = await _taskWorktrees.RemoveInactiveAsync(_workingDirectory, active,
+            path => _ptyTaskWorktrees.Values.Any(run => QueueWorktree.SamePath(run.Path, path)), ct);
+        if (removed.Count > 0)
+            Log($"Task worktrees removed for {removed.Count} task(s) no longer led by a workflow");
     }
 
     /// <summary>Whether the CLI of another terminal in the same folder is working right now. The previous task of

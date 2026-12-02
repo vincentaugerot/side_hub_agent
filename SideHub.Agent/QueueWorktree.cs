@@ -104,9 +104,9 @@ public sealed class QueueWorktree
                 }
             }
 
-            await LinkClaudeLocalSettingsAsync(top, ct);
+            await LinkClaudeLocalSettingsAsync(top, Path, _log, ct);
             var baseName = upstream is { } u ? $"{u.Remote}/{u.RemoteBranch}" : folderBranch;
-            return new PreparedWorktree(Path, Branch, PendingSetup(top), behind, behind > 0 ? baseName : null);
+            return new PreparedWorktree(Path, Branch, PendingSetup(top, SetupMarker, _log), behind, behind > 0 ? baseName : null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -201,7 +201,7 @@ public sealed class QueueWorktree
             is { Succeeded: true };
         // --force reuses the registration of a worktree deleted by hand. Never "worktree prune": it would also drop the
         // developer's own worktrees that are only missing for now. But never for a branch checked out elsewhere.
-        if (hasBranch && await CheckedOutElsewhereAsync(top, ct) is { } elsewhere)
+        if (hasBranch && await CheckedOutElsewhereAsync(top, Branch, Path, ct) is { } elsewhere)
             return $"its branch {Branch} is checked out in {elsewhere}";
         var add = hasBranch
             ? await Git(top, LocalTimeout * 3, ct, "worktree", "add", "--quiet", "--force", Path, Branch)
@@ -214,33 +214,34 @@ public sealed class QueueWorktree
     }
 
     /// <summary>
-    /// claude keeps the project's own permissions in <c>.claude/settings.local.json</c>, never versioned: the worktree
-    /// links to the folder's, so the queue's claude asks no more than in the folder (and an "always allow" given in either
-    /// counts for both). Only when git ignores it there, so that it never shows in a review.
+    /// claude keeps the project's own permissions in <c>.claude/settings.local.json</c>, never versioned: a worktree of
+    /// the agent (the queue's, a task's) links to the folder's, so its claude asks no more than in the folder (and an
+    /// "always allow" given in either counts for both). Only when git ignores it there, so that it never shows in a review.
     /// </summary>
-    private async Task LinkClaudeLocalSettingsAsync(string top, CancellationToken ct)
+    internal static async Task LinkClaudeLocalSettingsAsync(string top, string worktree, Action<string> log, CancellationToken ct)
     {
         const string relative = ".claude/settings.local.json";
         var source = System.IO.Path.Combine(top, ".claude", "settings.local.json");
-        var target = System.IO.Path.Combine(Path, ".claude", "settings.local.json");
+        var target = System.IO.Path.Combine(worktree, ".claude", "settings.local.json");
         if (!File.Exists(source) || File.Exists(target) || new FileInfo(target).LinkTarget is not null)
             return;
-        if (await Git(Path, LocalTimeout, ct, "check-ignore", "--quiet", relative) is not { ExitCode: 0 })
+        if (await Git(worktree, LocalTimeout, ct, "check-ignore", "--quiet", relative) is not { ExitCode: 0 })
             return;
         try
         {
-            Directory.CreateDirectory(System.IO.Path.Combine(Path, ".claude"));
+            Directory.CreateDirectory(System.IO.Path.Combine(worktree, ".claude"));
             File.CreateSymbolicLink(target, source);
-            _log($"Queue worktree {Path}: {relative} links to the folder's");
+            log($"Worktree {worktree}: {relative} links to the folder's");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _log($"Queue worktree {Path}: {relative} not linked ({ex.Message}), claude may ask more there");
+            log($"Worktree {worktree}: {relative} not linked ({ex.Message}), claude may ask more there");
         }
     }
 
-    /// <summary>The worktree, other than ours, where <see cref="Branch"/> is checked out; null when none.</summary>
-    private async Task<string?> CheckedOutElsewhereAsync(string top, CancellationToken ct)
+    /// <summary>The worktree, other than <paramref name="ownPath"/>, where <paramref name="branch"/> is checked out
+    /// (a folder of the repository: the user's own included); null when none.</summary>
+    internal static async Task<string?> CheckedOutElsewhereAsync(string top, string branch, string ownPath, CancellationToken ct)
     {
         if (await Git(top, LocalTimeout, ct, "worktree", "list", "--porcelain") is not { Succeeded: true } list)
             return null;
@@ -249,15 +250,20 @@ public sealed class QueueWorktree
         {
             if (line.StartsWith("worktree ", StringComparison.Ordinal))
                 worktree = line["worktree ".Length..];
-            else if (line == $"branch refs/heads/{Branch}" && worktree is not null
-                     && !string.Equals(System.IO.Path.GetFullPath(worktree), System.IO.Path.GetFullPath(Path), StringComparison.Ordinal))
+            else if (line == $"branch refs/heads/{branch}" && worktree is not null && !SamePath(worktree, ownPath))
                 return worktree;
         }
         return null;
     }
 
-    /// <summary>The setup of <see cref="ConfigFile"/>, unless it already succeeded in the worktree as it is written.</summary>
-    private string? PendingSetup(string top)
+    /// <summary>git lists worktrees with forward slashes, also on Windows; paths compared as the OS does.</summary>
+    internal static bool SamePath(string a, string b) =>
+        string.Equals(System.IO.Path.GetFullPath(a).TrimEnd('/', '\\'), System.IO.Path.GetFullPath(b).TrimEnd('/', '\\'),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    /// <summary>The setup of <see cref="ConfigFile"/>, unless it already succeeded in the worktree (its
+    /// <paramref name="setupMarker"/>) as it is written.</summary>
+    internal static string? PendingSetup(string top, string setupMarker, Action<string> log)
     {
         var config = System.IO.Path.Combine(top, ".sidehub", ConfigFile);
         if (!File.Exists(config))
@@ -272,12 +278,12 @@ public sealed class QueueWorktree
         }
         catch (JsonException ex)
         {
-            _log($"Queue worktree setup ignored: {config} is not valid JSON ({ex.Message})");
+            log($"Worktree setup ignored: {config} is not valid JSON ({ex.Message})");
             return null;
         }
         if (string.IsNullOrEmpty(setup))
             return null;
-        return File.Exists(SetupMarker) && File.ReadAllText(SetupMarker) == setup ? null : setup;
+        return File.Exists(setupMarker) && File.ReadAllText(setupMarker) == setup ? null : setup;
     }
 
     /// <summary>
@@ -288,17 +294,21 @@ public sealed class QueueWorktree
     public static string? SetupLine(string shell) =>
         shell is "bash" or "zsh" or "sh" or "dash" or "ksh"
             ? $"sh -c \"${SetupVariable}\" && printf '%s' \"${SetupVariable}\" > \"${SetupMarkerVariable}\""
-              + " || echo 'SideHub: the setup of the queue worktree failed (see .sidehub/worktree.json), the task goes on.'\r"
+              + " || echo 'SideHub: the setup of the worktree failed (see .sidehub/worktree.json), the work goes on.'\r"
             : null;
 
     /// <summary>The environment of a task's terminal in the worktree.</summary>
-    public IReadOnlyDictionary<string, string> TerminalEnvironment(string repositoryDirectory, string? setup)
+    public IReadOnlyDictionary<string, string> TerminalEnvironment(string repositoryDirectory, string? setup) =>
+        TerminalEnvironment(repositoryDirectory, setup, SetupMarker);
+
+    /// <summary>The environment of a terminal in a worktree of the agent whose setup marker is <paramref name="setupMarker"/>.</summary>
+    internal static IReadOnlyDictionary<string, string> TerminalEnvironment(string repositoryDirectory, string? setup, string setupMarker)
     {
         var environment = new Dictionary<string, string> { [RepositoryVariable] = repositoryDirectory };
         if (setup is not null)
         {
             environment[SetupVariable] = setup;
-            environment[SetupMarkerVariable] = SetupMarker;
+            environment[SetupMarkerVariable] = setupMarker;
         }
         return environment;
     }
@@ -309,12 +319,12 @@ public sealed class QueueWorktree
         return null;
     }
 
-    private static Task<GitCommand.Result?> Git(string directory, TimeSpan timeout, CancellationToken ct, params string[] args) =>
+    internal static Task<GitCommand.Result?> Git(string directory, TimeSpan timeout, CancellationToken ct, params string[] args) =>
         GitCommand.RunAsync(directory, timeout, args, ct: ct);
 
-    private static Task<GitCommand.Result?> Git(string directory, TimeSpan timeout, CancellationToken ct, bool keepSsh, params string[] args) =>
+    internal static Task<GitCommand.Result?> Git(string directory, TimeSpan timeout, CancellationToken ct, bool keepSsh, params string[] args) =>
         GitCommand.RunAsync(directory, timeout, args, keepSshEnvironment: keepSsh, ct: ct);
 
-    private static string? FirstLine(string? error) =>
+    internal static string? FirstLine(string? error) =>
         error?.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault();
 }

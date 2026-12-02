@@ -154,6 +154,11 @@ public class IncomingMessage
     [JsonPropertyName("runId")]
     public string? RunId { get; init; }
 
+    /// <summary>task.worktrees.active: the tasks (GUIDs) still led by a workflow on this agent; the worktrees of the
+    /// others are removed.</summary>
+    [JsonPropertyName("taskIds")]
+    public List<string>? TaskIds { get; init; }
+
     /// <summary>test.app.stop: the local test execution (a GUID) that is over, whose application is stopped.</summary>
     [JsonPropertyName("executionId")]
     public string? ExecutionId { get; init; }
@@ -316,6 +321,32 @@ public class PtyGitPlaceMessage
 /// and the terminal tells the user, instead of waiting for a <c>pty.started</c> that never comes. Ignored by older
 /// backends (they still time out).
 /// </summary>
+/// <summary>
+/// A run of a task ended in the task's worktree: where the ticket's work is, and on which branch, so that SideHub shows
+/// it in the task. Sent after the branch was freed.
+/// </summary>
+public class TaskWorktreeMessage
+{
+    [JsonPropertyName("type")]
+    public string Type => "task.worktree";
+
+    [JsonPropertyName("taskId")]
+    public required string TaskId { get; init; }
+
+    [JsonPropertyName("runId")]
+    public string? RunId { get; init; }
+
+    [JsonPropertyName("path")]
+    public required string Path { get; init; }
+
+    /// <summary>The ticket's branch, as the CLI named it; null until a run made one.</summary>
+    [JsonPropertyName("branch")]
+    public string? Branch { get; init; }
+
+    [JsonPropertyName("head")]
+    public string? Head { get; init; }
+}
+
 public class PtyStartRefusedMessage
 {
     /// <summary>The updater is replacing the agent: anything started now would be cut within seconds.</summary>
@@ -325,6 +356,9 @@ public class PtyStartRefusedMessage
     /// <summary>The command of a stdio MCP server of the run is not found on this machine (<see cref="Detail"/> names the
     /// server and the command): the CLI would start and fail on it.</summary>
     public const string McpCommandMissing = "mcp-command-missing";
+    /// <summary>The run's task worktree cannot take its branch: checked out in another folder (the developer's), or
+    /// git refused (<see cref="Detail"/> says where and what to do).</summary>
+    public const string TaskWorktreeRefused = "task-worktree-refused";
 
     [JsonPropertyName("type")]
     public string Type => "pty.start-refused";
