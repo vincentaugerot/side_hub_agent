@@ -2607,19 +2607,21 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
             }
 
             // A question run reads a checkout of origin/<branch> prepared by the agent (never a path from the
-            // backend), not the developer's working copy. Without one, nothing starts: the backend sees no pty.started.
+            // backend), not the developer's working copy. Without one, nothing starts, and the run is refused with why:
+            // the person reads it at once, not after the backend's wait for pty.started, nor only in this agent's log.
             PreparedCheckout? checkout = null;
             var runKind = ptyEnv.GetValueOrDefault(QuestionCheckout.RunKindKey);
             if (runKind == QuestionCheckout.QuestionKind)
             {
-                checkout = await _questionCheckout.PrepareAsync(
+                var question = await _questionCheckout.PrepareAsync(
                     _workingDirectory, ptyEnv.GetValueOrDefault(QuestionCheckout.BaseBranchKey) ?? "", ptySessionId, ct);
-                if (checkout is null)
+                if (question.Checkout is null)
                 {
                     Log($"PTY {ptySessionId} not started: its question checkout could not be prepared");
-                    CleanupNotifyFifo(ptySessionId);
+                    await RefuseCheckoutAsync(ptySessionId, PtyStartRefusedMessage.QuestionCheckoutFailed, question.Failure, ct);
                     return;
                 }
+                checkout = question.Checkout;
                 cwd = checkout.Path;
                 ptyEnv[QuestionCheckout.CommitKey] = checkout.CommitSha;
                 Log($"PTY {ptySessionId} answers a question from {cwd} at {checkout.CommitSha}");
@@ -2627,14 +2629,15 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
             // A peer review run reads, the same way, a worktree at the end of the reviewed round, with its diff.
             else if (runKind == PeerReviewCheckout.ReviewKind)
             {
-                checkout = await _peerReviews.PrepareAsync(ptyEnv.GetValueOrDefault(PeerReviewCheckout.ReviewIdKey),
+                var review = await _peerReviews.PrepareAsync(ptyEnv.GetValueOrDefault(PeerReviewCheckout.ReviewIdKey),
                     ptyEnv.GetValueOrDefault(PeerReviewCheckout.RoundKey),
                     RunUsageCollector.ResolveRunId(ptySessionId, message.AdditionalEnv), ptySessionId, ct);
-                if (checkout is null)
+                if (review.Checkout is null)
                 {
-                    CleanupNotifyFifo(ptySessionId);
+                    await RefuseCheckoutAsync(ptySessionId, PtyStartRefusedMessage.ReviewCheckoutFailed, review.Failure, ct);
                     return;
                 }
+                checkout = review.Checkout;
                 cwd = checkout.Path;
                 Log($"PTY {ptySessionId} reviews a round from {cwd} at {checkout.CommitSha}");
             }
@@ -3241,6 +3244,14 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
     /// running, and the backend told where it plays (<c>test.app.started</c>). Null when it could not be made ready:
     /// the PTY is refused with the reason (<c>test-app-failed</c> and its detail), nothing is started.
     /// </summary>
+    /// <summary>The checkout a question or peer review run reads could not be prepared: nothing of the PTY stays, and
+    /// the backend is told why (<paramref name="failure"/>, already one line with the paths shortened).</summary>
+    private async Task RefuseCheckoutAsync(string ptySessionId, string reason, string? failure, CancellationToken ct)
+    {
+        CleanupNotifyFifo(ptySessionId);
+        await TrySendAsync(new PtyStartRefusedMessage { PtySessionId = ptySessionId, Reason = reason, Detail = failure }, ct);
+    }
+
     private async Task<LocalTestRun?> EnsureTestAppAsync(string ptySessionId, IncomingMessage message, CancellationToken ct)
     {
         var env = message.AdditionalEnv!;

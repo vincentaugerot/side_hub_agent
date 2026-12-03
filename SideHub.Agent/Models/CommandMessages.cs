@@ -366,6 +366,12 @@ public class PtyStartRefusedMessage
     /// <summary>The run's task worktree cannot take its branch: checked out in another folder (the developer's), or
     /// git refused (<see cref="Detail"/> says where and what to do).</summary>
     public const string TaskWorktreeRefused = "task-worktree-refused";
+    /// <summary>The checkout a question run reads could not be prepared (<see cref="Detail"/>: the git step and its
+    /// error, or the step the time ran out in).</summary>
+    public const string QuestionCheckoutFailed = "question-checkout-failed";
+    /// <summary>The checkout of the reviewed round a peer review run reads could not be prepared (<see cref="Detail"/>
+    /// says why).</summary>
+    public const string ReviewCheckoutFailed = "review-checkout-failed";
 
     [JsonPropertyName("type")]
     public string Type => "pty.start-refused";

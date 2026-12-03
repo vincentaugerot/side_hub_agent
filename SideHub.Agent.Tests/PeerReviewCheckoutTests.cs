@@ -46,8 +46,8 @@ public sealed class PeerReviewCheckoutTests : IDisposable
 
     private static string N(Guid id) => id.ToString("N");
 
-    private Task<PreparedCheckout?> PrepareAsync(PeerReviewCheckout checkout, Guid reviewId, Guid runId, int round = 1) =>
-        checkout.PrepareAsync(N(reviewId), round.ToString(), runId, $"run-{N(runId)}", CancellationToken.None);
+    private static async Task<PreparedCheckout?> PrepareAsync(PeerReviewCheckout checkout, Guid reviewId, Guid runId, int round = 1) =>
+        (await checkout.PrepareAsync(N(reviewId), round.ToString(), runId, $"run-{N(runId)}", CancellationToken.None)).Checkout;
 
     /// <summary>One reviewed round: a commit (a line added, a rename) and work left uncommitted (a new file).</summary>
     private async Task<Guid> ReviewedRoundAsync(Action? work = null)
@@ -270,7 +270,9 @@ public sealed class PeerReviewCheckoutTests : IDisposable
     {
         var prepared = await Checkout().PrepareAsync(reviewId, round, Guid.NewGuid(), "run-x", CancellationToken.None);
 
-        Assert.Null(prepared);
+        Assert.Null(prepared.Checkout);
+        // Said to the backend too, which refuses the run with it
+        Assert.Equal(reason, prepared.Failure);
         Assert.Contains(_logs, l => l.EndsWith($"not started: {reason}", StringComparison.Ordinal));
         Assert.False(Directory.Exists(ReviewsDirectory));
     }
@@ -280,7 +282,7 @@ public sealed class PeerReviewCheckoutTests : IDisposable
     {
         var reviewId = Guid.NewGuid();
 
-        Assert.Null(await Checkout().PrepareAsync(N(reviewId), "1", runId: null, "terminal-1", CancellationToken.None));
+        Assert.Null((await Checkout().PrepareAsync(N(reviewId), "1", runId: null, "terminal-1", CancellationToken.None)).Checkout);
 
         Assert.Contains($"Peer review of {N(reviewId)} round 1 not started: not a run terminal", _logs);
     }

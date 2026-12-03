@@ -60,10 +60,10 @@ public sealed class PeerReviewCheckout
     /// <summary>
     /// Checks out the end of round <paramref name="roundText"/> of review <paramref name="reviewIdText"/> (as the
     /// backend sent them) in a new worktree for <paramref name="runId"/> (null: not a run's terminal, refused), writes the round's diff and files in it, and
-    /// keeps it until <see cref="ReleaseAsync"/> of <paramref name="ptySessionId"/>. Null (logged) when it cannot be
-    /// prepared: the terminal must not start.
+    /// keeps it until <see cref="ReleaseAsync"/> of <paramref name="ptySessionId"/>. When it cannot be prepared, the
+    /// failure says why (logged too): the terminal must not start.
     /// </summary>
-    public async Task<PreparedCheckout?> PrepareAsync(
+    public async Task<CheckoutPreparation> PrepareAsync(
         string? reviewIdText, string? roundText, Guid? runId, string ptySessionId, CancellationToken ct)
     {
         // Both come from the backend and end up in paths and git arguments.
@@ -121,7 +121,7 @@ public sealed class PeerReviewCheckout
             created = false;
             _log($"Peer review of {Name()} round {round}: checkout at {path} ({files.Count} files" +
                  (diff.Truncated ? ", diff too large" : "") + ")");
-            return prepared;
+            return CheckoutPreparation.Ready(prepared);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -261,10 +261,10 @@ public sealed class PeerReviewCheckout
     private static string? FirstLine(string? error) =>
         error?.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault();
 
-    private PreparedCheckout? Fail(string? reviewId, string? round, string reason)
+    private CheckoutPreparation Fail(string? reviewId, string? round, string reason)
     {
         _log($"Peer review of {Clip(reviewId)} round {Clip(round)} not started: {reason}");
-        return null;
+        return CheckoutPreparation.Failed(CheckoutPreparation.ForPerson(reason, Path.GetDirectoryName(ReviewsDirectory)!));
     }
 
     // What the backend sent, as it may be logged: one short line.

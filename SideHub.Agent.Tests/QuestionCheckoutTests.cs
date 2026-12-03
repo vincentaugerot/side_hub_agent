@@ -54,7 +54,7 @@ public sealed class QuestionCheckoutTests : IDisposable
             return;
         var before = DeveloperState();
 
-        var prepared = await Checkout().PrepareAsync(Developer, "main", "run-a", CancellationToken.None);
+        var prepared = (await Checkout().PrepareAsync(Developer, "main", "run-a", CancellationToken.None)).Checkout;
 
         Assert.NotNull(prepared);
         Assert.Equal(ExpectedPath, prepared.Path);
@@ -71,13 +71,13 @@ public sealed class QuestionCheckoutTests : IDisposable
         if (!GitAvailable)
             return;
         var checkout = Checkout();
-        var first = await checkout.PrepareAsync(Developer, "main", "run-a", CancellationToken.None);
+        var first = (await checkout.PrepareAsync(Developer, "main", "run-a", CancellationToken.None)).Checkout;
         checkout.Release("run-a");
         var before = DeveloperState();
 
         Commit(Pusher, "README.md", "v2");
         Git(Pusher, "push", "-q", "origin", "HEAD:main");
-        var second = await checkout.PrepareAsync(Developer, "main", "run-b", CancellationToken.None);
+        var second = (await checkout.PrepareAsync(Developer, "main", "run-b", CancellationToken.None)).Checkout;
 
         Assert.NotNull(first);
         Assert.NotNull(second);
@@ -96,13 +96,13 @@ public sealed class QuestionCheckoutTests : IDisposable
         if (!GitAvailable)
             return;
         var checkout = Checkout();
-        var first = await checkout.PrepareAsync(Developer, "main", "run-a", CancellationToken.None);
+        var first = (await checkout.PrepareAsync(Developer, "main", "run-a", CancellationToken.None)).Checkout;
         checkout.Release("run-a");
 
         Commit(Pusher, "README.md", "v2");
         Git(Pusher, "push", "-q", "origin", "HEAD:main");
         Directory.Move(Origin, Origin + ".moved");
-        var second = await checkout.PrepareAsync(Developer, "main", "run-b", CancellationToken.None);
+        var second = (await checkout.PrepareAsync(Developer, "main", "run-b", CancellationToken.None)).Checkout;
 
         Assert.NotNull(first);
         Assert.NotNull(second);
@@ -116,7 +116,7 @@ public sealed class QuestionCheckoutTests : IDisposable
         if (!GitAvailable)
             return;
         var checkout = Checkout();
-        var first = await checkout.PrepareAsync(Developer, "main", "run-a", CancellationToken.None);
+        var first = (await checkout.PrepareAsync(Developer, "main", "run-a", CancellationToken.None)).Checkout;
         Assert.NotNull(first);
         File.WriteAllText(Path.Combine(first.Path, "README.md"), "edited by the run");
         File.WriteAllText(Path.Combine(first.Path, "notes.md"), "untracked");
@@ -124,7 +124,7 @@ public sealed class QuestionCheckoutTests : IDisposable
         File.WriteAllText(Path.Combine(first.Path, "bin", "out.dll"), "build output");
         checkout.Release("run-a");
 
-        var second = await checkout.PrepareAsync(Developer, "main", "run-b", CancellationToken.None);
+        var second = (await checkout.PrepareAsync(Developer, "main", "run-b", CancellationToken.None)).Checkout;
 
         Assert.NotNull(second);
         Assert.Equal("v1", File.ReadAllText(Path.Combine(second.Path, "README.md")));
@@ -138,13 +138,13 @@ public sealed class QuestionCheckoutTests : IDisposable
         if (!GitAvailable)
             return;
         var checkout = Checkout();
-        var first = await checkout.PrepareAsync(Developer, "main", "run-a", CancellationToken.None);
+        var first = (await checkout.PrepareAsync(Developer, "main", "run-a", CancellationToken.None)).Checkout;
         Assert.NotNull(first);
         checkout.Release("run-a");
         Directory.Delete(first.Path, recursive: true);
         var before = DeveloperState();
 
-        var second = await checkout.PrepareAsync(Developer, "main", "run-b", CancellationToken.None);
+        var second = (await checkout.PrepareAsync(Developer, "main", "run-b", CancellationToken.None)).Checkout;
 
         Assert.NotNull(second);
         Assert.Equal("v1", File.ReadAllText(Path.Combine(second.Path, "README.md")));
@@ -162,15 +162,15 @@ public sealed class QuestionCheckoutTests : IDisposable
         if (!GitAvailable)
             return;
         var checkout = Checkout();
-        var first = await checkout.PrepareAsync(Developer, "main", "run-a", CancellationToken.None);
+        var first = (await checkout.PrepareAsync(Developer, "main", "run-a", CancellationToken.None)).Checkout;
         File.WriteAllText(Path.Combine(first!.Path, "scratch.txt"), "the running question's file");
         Commit(Pusher, "README.md", "v2");
         Git(Pusher, "push", "-q", "origin", "HEAD:main");
 
-        var whileBusy = await checkout.PrepareAsync(Developer, "main", "run-b", CancellationToken.None);
+        var whileBusy = (await checkout.PrepareAsync(Developer, "main", "run-b", CancellationToken.None)).Checkout;
         checkout.Release("run-a");
         checkout.Release("run-b");
-        var afterwards = await checkout.PrepareAsync(Developer, "main", "run-c", CancellationToken.None);
+        var afterwards = (await checkout.PrepareAsync(Developer, "main", "run-c", CancellationToken.None)).Checkout;
 
         Assert.Equal(first.CommitSha, whileBusy!.CommitSha);
         Assert.Equal(Git(Pusher, "rev-parse", "HEAD"), afterwards!.CommitSha);
@@ -197,7 +197,7 @@ public sealed class QuestionCheckoutTests : IDisposable
         if (!GitAvailable)
             return;
 
-        Assert.Null(await Checkout().PrepareAsync(Developer, branch, "run-a", CancellationToken.None));
+        Assert.Null((await Checkout().PrepareAsync(Developer, branch, "run-a", CancellationToken.None)).Checkout);
         Assert.False(Directory.Exists(Path.Combine(_root, "qa")));
     }
 
@@ -215,8 +215,58 @@ public sealed class QuestionCheckoutTests : IDisposable
             return;
         var before = DeveloperState();
 
-        Assert.Null(await Checkout().PrepareAsync(Developer, "no-such-branch", "run-a", CancellationToken.None));
+        var prepared = await Checkout().PrepareAsync(Developer, "no-such-branch", "run-a", CancellationToken.None);
+
+        Assert.Null(prepared.Checkout);
+        // The step, git's error and the fetch that failed before it, for the person who asked: no path of this machine
+        Assert.StartsWith("git checkout origin/no-such-branch failed: ", prepared.Failure);
+        Assert.Contains("(git fetch origin no-such-branch failed before: ", prepared.Failure);
+        Assert.DoesNotContain(_root, prepared.Failure);
         Assert.Equal(before, DeveloperState());
+    }
+
+    [Fact]
+    public async Task A_folder_out_of_any_repository_says_so()
+    {
+        if (!GitAvailable)
+            return;
+        var folder = Directory.CreateDirectory(Path.Combine(_root, "plain")).FullName;
+
+        var prepared = await Checkout().PrepareAsync(folder, "main", "run-a", CancellationToken.None);
+
+        Assert.Null(prepared.Checkout);
+        Assert.StartsWith("reading the git repository of the agent's folder failed: fatal: not a git repository", prepared.Failure);
+    }
+
+    [Fact]
+    public async Task A_preparation_out_of_time_says_the_step_it_was_at()
+    {
+        if (!GitAvailable)
+            return;
+        var checkout = new QuestionCheckout("agent-1", _logs.Add, Path.Combine(_root, "qa"), budget: TimeSpan.Zero);
+
+        var prepared = await checkout.PrepareAsync(Developer, "main", "run-a", CancellationToken.None);
+
+        Assert.Null(prepared.Checkout);
+        Assert.Equal("reading the git repository of the agent's folder did not finish within the 0 s given to prepare the checkout",
+            prepared.Failure);
+        Assert.False(Directory.Exists(Path.Combine(_root, "qa")));
+    }
+
+    [Fact]
+    public void A_failure_is_one_line_with_the_paths_of_the_machine_shortened()
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var agentDirectory = Path.Combine(home, ".sidehub", "qa", "5322e363");
+        var checkoutPath = Path.Combine(agentDirectory, "checkout");
+
+        var failure = CheckoutPreparation.ForPerson(
+            $"git clean of the checkout failed: warning: failed to remove {checkoutPath.Replace('\\', '/')}/bin\nnext line " +
+            $"in {Path.Combine(home, "project")}", agentDirectory);
+
+        Assert.Equal("git clean of the checkout failed: warning: failed to remove ~/.sidehub/qa/…/checkout/bin next line in ~" +
+                     Path.DirectorySeparatorChar + "project", failure);
+        Assert.Equal(300, CheckoutPreparation.ForPerson(new string('x', 1000), agentDirectory).Length);
     }
 
     /// <summary>Everything of the developer's that must not change: branch, HEAD, index and working tree, local
