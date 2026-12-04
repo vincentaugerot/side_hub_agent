@@ -25,14 +25,46 @@ public static partial class AgentService
             case "install": return all ? InstallBoot() : Install(baseDirectory);
             case "uninstall": return all ? UninstallBoot() : Uninstall(baseDirectory);
             case "status": return all ? StatusBoot() : Status(baseDirectory);
+            case "refresh": return Refresh();
             default:
-                Console.WriteLine("Usage: sidehub-agent service install|uninstall|status [--all]");
+                Console.WriteLine("Usage: sidehub-agent service install|uninstall|status|refresh [--all]");
                 Console.WriteLine("  install    Start this folder's agent at boot (Linux), at login (macOS) or at logon (Windows)");
                 Console.WriteLine("  uninstall  Remove it");
                 Console.WriteLine("  status     Show whether it is installed and running");
+                Console.WriteLine("  refresh    Point every service and boot entry of this machine to this executable (after a move)");
                 Console.WriteLine("  --all      One entry for every agent of this machine (`start --all -d` at boot), not one per folder");
                 return sub is null ? 0 : 1;
         }
+    }
+
+    /// <summary>
+    /// After the agent moved to another folder (install.sh moving an install that belongs to root from /usr/local to
+    /// ~/.local): the services and the boot entry written before still start the former executable, with the former
+    /// PATH. Writes them again for this executable and this PATH; each folder's service restarts its agent on it. Linux
+    /// and macOS only: there, a service names the executable by its path.
+    /// </summary>
+    private static int Refresh()
+    {
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
+        {
+            Console.WriteLine("[SideHub] Nothing to refresh: services are refreshed on Linux and macOS only");
+            return 0;
+        }
+        int refreshed = 0, failures = 0;
+        foreach (var instance in InstanceRegistry.LoadValid().Where(i => IsSupervised(i.Directory)))
+        {
+            Console.WriteLine($"[SideHub] Service of {instance.Directory}:");
+            if (Install(instance.Directory) == 0) refreshed++; else failures++;
+        }
+        if (File.Exists(BootDefinitionPath()))
+        {
+            Console.WriteLine("[SideHub] Boot entry of this machine's agents:");
+            if (InstallBoot() == 0) refreshed++; else failures++;
+        }
+        Console.WriteLine(refreshed + failures == 0
+            ? "[SideHub] No service or boot entry on this machine: nothing to refresh"
+            : $"[SideHub] {refreshed} refreshed{(failures > 0 ? $", {failures} failed (see above)" : "")}");
+        return failures > 0 ? 1 : 0;
     }
 
     /// <summary>

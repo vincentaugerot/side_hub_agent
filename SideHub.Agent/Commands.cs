@@ -600,6 +600,7 @@ public static class Commands
         Console.WriteLine("  service install Start this folder's agent at boot (Linux), at login (macOS) or at logon (Windows)");
         Console.WriteLine("    --all         One boot entry for every agent of this machine (start --all -d)");
         Console.WriteLine("  service uninstall / service status [--all]");
+        Console.WriteLine("  service refresh Point every service of this machine to this executable (after a move)");
         Console.WriteLine("  logs            Show agent logs");
         Console.WriteLine("    -f, --follow  Follow log output (default)");
         Console.WriteLine("    --no-follow   Don't follow, just print current logs");

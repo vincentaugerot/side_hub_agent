@@ -10,14 +10,19 @@ set -e
 #   --allow-root  configure and start it even as root, without asking (the backend then controls the machine)
 #                 As root without it, the script asks in the terminal: a dedicated user (SIDEHUB_AGENT_USER, default
 #                 sidehub, Linux) or root. No terminal to ask in (cloud-init, CI): refused, as the agent does.
-#   --user        install in ~/.local (no sudo); also the fallback when /usr/local isn't writable and sudo is missing
-#                 or refused (account not allowed to use it, wrong password, no terminal to ask it)
+#   Where: /usr/local when this account can write there (root, Homebrew's /usr/local), otherwise ~/.local, without
+#   sudo: the agent runs as this account and replaces its own install when it updates from SideHub, which it cannot do
+#   in a folder that belongs to root. An earlier install there, made through sudo, is moved to ~/.local (its services
+#   point to the new one, the agents restart on it, the old folder is removed through sudo).
+#   --user        install in ~/.local, even when /usr/local is writable
+#   --system      install in /usr/local, through sudo when it isn't writable (the agent then updates from its machine)
+#   --restart     restart this machine's agents on the installed version at the end (`sidehub-agent restart --all -d`)
 #   --no-node     never install Node.js: stop with the instructions when it is missing or too old
 #                 (also SIDEHUB_INSTALL_NODE=0)
 #
-#   SIDEHUB_INSTALL_DIR  install folder (default /usr/local/lib/sidehub-agent, ~/.local/lib/sidehub-agent with --user);
+#   SIDEHUB_INSTALL_DIR  install folder (default /usr/local/lib/sidehub-agent or ~/.local/lib/sidehub-agent, see above);
 #   an existing folder is only replaced if it holds a previous agent install
-#   SIDEHUB_BIN_DIR      where the sidehub-agent and sidehub-cli links go (default /usr/local/bin, ~/.local/bin with --user)
+#   SIDEHUB_BIN_DIR      where the sidehub-agent and sidehub-cli links go (default /usr/local/bin or ~/.local/bin)
 #
 # The archive is checked against the release's checksums.sha256, downloaded from GitHub Releases
 # (SIDEHUB_GITHUB_REPO, default vincentaugerot/side_hub_agent); a missing or mismatching checksum aborts the install.
@@ -32,12 +37,16 @@ SIDEHUB_API="${SIDEHUB_API%/api}"
 # to the release asset):
 # a compromised API cannot hand out both a tampered archive and a matching checksum.
 GITHUB_REPO="${SIDEHUB_GITHUB_REPO:-vincentaugerot/side_hub_agent}"
-# Resolved by resolve_install_target: system-wide (sudo when needed) or in the user's home
+# Resolved by resolve_install_target: system-wide, or in the user's home
+SYSTEM_LIB_DIR="/usr/local/lib/sidehub-agent"
+SYSTEM_BIN_DIR="/usr/local/bin"
 INSTALL_DIR=""
 BIN_DIR=""
 BIN_LINK=""
 CLI_BIN_LINK=""
 SUDO=""
+# An earlier install in SYSTEM_LIB_DIR this account cannot replace, moved to ~/.local (see find_root_owned_install)
+OLD_INSTALL_DIR=""
 # Written in every install folder: proves a folder is ours before it is wiped on reinstall
 INSTALL_MARKER=".sidehub-agent-install"
 PROJECT_DIR="$(pwd)"
@@ -295,12 +304,13 @@ sudo_usable() {
     sudo -v
 }
 
-# System-wide in /usr/local (through sudo when it isn't writable), or in ~/.local with --user. Without a usable sudo,
-# and with no folder chosen by the user, fall back to ~/.local rather than fail.
+# <where>: empty (the default), user or system. The default is /usr/local when this account can write there, otherwise
+# ~/.local: never through sudo, since the agent runs as this account and could not replace an install that belongs to
+# root when it updates from SideHub. sudo only with --system, or for a folder set by SIDEHUB_INSTALL_DIR / _BIN_DIR.
 resolve_install_target() {
-    local user_install="$1"
-    local default_lib="/usr/local/lib/sidehub-agent" default_bin="/usr/local/bin"
-    if [ -n "$user_install" ]; then
+    local where="$1"
+    local default_lib="$SYSTEM_LIB_DIR" default_bin="$SYSTEM_BIN_DIR"
+    if [ "$where" = "user" ]; then
         default_lib="$HOME/.local/lib/sidehub-agent"
         default_bin="$HOME/.local/bin"
     fi
@@ -309,20 +319,99 @@ resolve_install_target() {
 
     SUDO=""
     if ! can_create "$INSTALL_DIR" || ! can_create "$BIN_DIR"; then
-        if command -v sudo &> /dev/null && sudo_usable; then
-            SUDO="sudo"
-        elif [ -z "$user_install" ] && [ -z "${SIDEHUB_INSTALL_DIR:-}" ] && [ -z "${SIDEHUB_BIN_DIR:-}" ]; then
-            echo "ℹ️  /usr/local isn't writable and sudo isn't available to this account: installing in ~/.local instead."
+        if [ -z "$where" ] && [ -z "${SIDEHUB_INSTALL_DIR:-}" ] && [ -z "${SIDEHUB_BIN_DIR:-}" ]; then
             resolve_install_target user
             return
+        fi
+        if command -v sudo &> /dev/null && sudo_usable; then
+            SUDO="sudo"
         else
             echo "❌ Can't write to $INSTALL_DIR or $BIN_DIR, and sudo isn't available to this account."
-            echo "   Install in your home folder instead: replace the final bash of the command with bash -s -- --user."
+            echo "   Install in your home folder instead: leave out --system, SIDEHUB_INSTALL_DIR and SIDEHUB_BIN_DIR."
             return 1
         fi
     fi
     BIN_LINK="$BIN_DIR/sidehub-agent"
     CLI_BIN_LINK="$BIN_DIR/sidehub-cli"
+}
+
+# An earlier install in /usr/local that this account cannot replace (made through sudo, when that was the default),
+# while this one goes to ~/.local: it is moved there (move_from_old_install). Its links in /usr/local/bin would also
+# come first in the PATH of many shells.
+find_root_owned_install() {
+    [ "$INSTALL_DIR" = "$HOME/.local/lib/sidehub-agent" ] || return 0
+    [ -d "$SYSTEM_LIB_DIR" ] && [ ! -L "$SYSTEM_LIB_DIR" ] && [ ! -w "$SYSTEM_LIB_DIR" ] || return 0
+    if [ -f "$SYSTEM_LIB_DIR/$INSTALL_MARKER" ] || { [ -f "$SYSTEM_LIB_DIR/sidehub-agent" ] && [ -d "$SYSTEM_LIB_DIR/pty-helper" ]; }; then
+        OLD_INSTALL_DIR="$SYSTEM_LIB_DIR"
+    fi
+}
+
+# Once this install is in place: the services and the boot entry start the former executable, point them to this one
+# (their agents restart on it); then every agent restarts on it, since the old folder goes away.
+move_from_old_install() {
+    echo ""
+    echo "🔁 Moving the agent out of $OLD_INSTALL_DIR (it belongs to root, so the agent couldn't update itself from SideHub)..."
+    if ! "$BIN_LINK" service refresh; then
+        echo "⚠️  A service still starts the former executable: run sidehub-agent service install again in its folder."
+    fi
+    "$BIN_LINK" restart --all -d || echo "⚠️  Not every agent restarted: see above (sidehub-agent status --all)."
+}
+
+# The old folder and its links in /usr/local/bin, through sudo, once no agent runs from it any more (another account's
+# agent may still use it: then it stays).
+remove_old_install() {
+    local links=() link
+    for link in "$SYSTEM_BIN_DIR/sidehub-agent" "$SYSTEM_BIN_DIR/sidehub-cli"; do
+        if [ -L "$link" ]; then
+            case "$(readlink "$link")" in "$OLD_INSTALL_DIR"/*) links+=("$link") ;; esac
+        fi
+    done
+    local command="sudo rm -rf $OLD_INSTALL_DIR${links[*]:+ ${links[*]}}" i
+    # The agents just restarted: give the old processes a few seconds to exit
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        pgrep -f "^$OLD_INSTALL_DIR/" > /dev/null 2>&1 || break
+        sleep 1
+    done
+    if pgrep -f "^$OLD_INSTALL_DIR/" > /dev/null 2>&1; then
+        echo "⚠️  An agent still runs from $OLD_INSTALL_DIR (another account?): left in place. Once it is moved too:"
+        echo "     $command"
+        return
+    fi
+    if command -v sudo &> /dev/null && { sudo -n true 2> /dev/null || { can_ask && echo "🔐 Removing the old install: sudo asks for your password." && sudo -v; }; } \
+        && sudo rm -rf "$OLD_INSTALL_DIR" && { [ ${#links[@]} -eq 0 ] || sudo rm -f "${links[@]}"; }; then
+        echo "✓ Old install removed from $OLD_INSTALL_DIR"
+    else
+        echo "⚠️  The old install stays in $OLD_INSTALL_DIR: remove it, its links come first in some PATHs:"
+        echo "     $command"
+    fi
+}
+
+# ~/.local/bin is not on every PATH (macOS, zsh): add it to the shell's startup file, once
+add_bin_dir_to_path() {
+    case ":$USER_PATH:" in *":$BIN_DIR:"*) return ;; esac
+    local rc="" read_at_start=()
+    case "$(basename "${SHELL:-}")" in
+        zsh) rc="$HOME/.zshrc"; read_at_start=("$HOME/.zshrc" "$HOME/.zprofile") ;;
+        bash)
+            if [ "$(uname -s)" = "Darwin" ]; then rc="$HOME/.bash_profile"; else rc="$HOME/.bashrc"; fi
+            read_at_start=("$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.profile") ;;
+    esac
+    if [ "$BIN_DIR" = "$HOME/.local/bin" ] && [ -n "$rc" ]; then
+        # Already there: Debian and Ubuntu's ~/.profile add it at login once it exists, Fedora's ~/.bashrc always
+        if grep -qs '\.local/bin' "${read_at_start[@]}"; then
+            echo "ℹ️  $BIN_DIR is on the PATH of new terminals: open one to use sidehub-agent."
+            echo ""
+            return
+        fi
+        if printf '\n# SideHub agent\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$rc" 2> /dev/null; then
+            echo "✓ $BIN_DIR added to the PATH in $rc: open a new terminal to use sidehub-agent."
+            echo ""
+            return
+        fi
+    fi
+    echo "⚠️  $BIN_DIR is not in your PATH: add it to use sidehub-agent from any folder, e.g."
+    echo "     echo 'export PATH=\"$BIN_DIR:\$PATH\"' >> ~/.bashrc   (or ~/.zshrc), then open a new terminal"
+    echo ""
 }
 
 # Resolve the latest release tag from GitHub (redirect of /releases/latest to /releases/tag/<tag>)
@@ -613,13 +702,15 @@ offer_boot_service() {
 install() {
     local version="latest"
     local token="${SIDEHUB_SETUP_TOKEN:-}"
-    local allow_root="" user_install="" install_node="yes"
+    local allow_root="" where="" install_node="yes" restart=""
     case "${SIDEHUB_ALLOW_ROOT:-}" in 1|true|TRUE|True) allow_root="--allow-root" ;; esac
     case "${SIDEHUB_INSTALL_NODE:-}" in 0|false|FALSE|False|no) install_node="" ;; esac
     while [ $# -gt 0 ]; do
         case "$1" in
             --allow-root) allow_root="--allow-root"; shift ;;
-            --user) user_install="user"; shift ;;
+            --user) where="user"; shift ;;
+            --system) where="system"; shift ;;
+            --restart) restart="yes"; shift ;;
             --no-node) install_node=""; shift ;;
             --token) token="$2"; shift 2 ;;
             --token=*) token="${1#--token=}"; shift ;;
@@ -665,7 +756,8 @@ install() {
     TAG="$tag"
 
     stage install-permission-denied "install folder not writable, and sudo missing or refused"
-    resolve_install_target "$user_install" || exit 1
+    resolve_install_target "$where" || exit 1
+    find_root_owned_install
 
     stage install-failed "install folder exists and holds something else than an agent install"
     check_install_dir || exit 1
@@ -733,14 +825,21 @@ install() {
     echo "✅ SideHub Agent ${tag} installed successfully!"
     echo ""
     # The PATH of the user's shell, not the one install_nodejs extended for this script
-    case ":$USER_PATH:" in
+    add_bin_dir_to_path
+    # The agents started from here (setup, restart) and the services written from here find sidehub-cli first
+    case ":$PATH:" in
         *":$BIN_DIR:"*) ;;
-        *)
-            echo "⚠️  $BIN_DIR is not in your PATH: add it to use sidehub-agent from any folder, e.g."
-            echo "     echo 'export PATH=\"$BIN_DIR:\$PATH\"' >> ~/.bashrc   (or ~/.zshrc), then open a new terminal"
-            echo ""
-            ;;
+        *) export PATH="$BIN_DIR:$PATH" ;;
     esac
+    hash -r
+
+    if [ -n "$OLD_INSTALL_DIR" ]; then
+        move_from_old_install
+        remove_old_install
+    elif [ -n "$restart" ]; then
+        echo "🔄 Restarting this machine's agents on ${TAG}..."
+        "$BIN_LINK" restart --all -d || echo "⚠️  Not every agent restarted: see above (sidehub-agent status --all)."
+    fi
 
     if [ -n "$token" ] && [ "$(id -u)" -eq 0 ] && [ -z "$allow_root" ]; then
         # `curl … | sudo bash` with a token: installing system-wide needs root, running the agent should not.

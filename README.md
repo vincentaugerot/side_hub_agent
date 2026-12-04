@@ -267,15 +267,24 @@ curl -fsSL https://api.sidehub.io/agent/install.sh | bash
 ```
 
 Installs the latest release in `/usr/local/lib/sidehub-agent/` and links `sidehub-agent` / `sidehub-cli`
-into `/usr/local/bin/`, through `sudo` when those folders aren't writable (it asks for the password before
-downloading). Without a usable `sudo` (missing, account not allowed to use it, wrong password, no terminal),
-or with `--user`, it installs in `~/.local/lib/sidehub-agent/` and `~/.local/bin/` instead. To install a
-specific version:
+into `/usr/local/bin/` when this account can write there (root, an Intel Mac with Homebrew), otherwise in
+`~/.local/lib/sidehub-agent/` and `~/.local/bin/`, without `sudo`: the agent runs as this account and
+replaces its own install when it updates from SideHub, which it cannot do in a folder that belongs to root.
+`~/.local/bin` is added to the `PATH` in `~/.zshrc` or `~/.bashrc` (`~/.bash_profile` on macOS) when no
+startup file of the shell mentions it yet. `--user` installs in `~/.local` even when `/usr/local` is
+writable; `--system` installs in `/usr/local` through `sudo` (it asks for the password before downloading),
+and the agent is then updated from its machine. To install a specific version:
 
 ```bash
 curl -fsSL https://api.sidehub.io/agent/install.sh | bash -s v1.0.75
-curl -fsSL https://api.sidehub.io/agent/install.sh | bash -s -- --user   # no sudo
+curl -fsSL https://api.sidehub.io/agent/install.sh | bash -s -- --system   # in /usr/local, through sudo
 ```
+
+An install made through `sudo` before (in `/usr/local`, belonging to root while the agent runs as another
+account) is moved to `~/.local` the next time the script runs without `--system`: `sidehub-agent service
+refresh` points the services and the boot entry to the new executable, every agent restarts on it, then the
+old folder and its links are removed through `sudo` (left in place, with the command to remove them, while an
+agent of another account still runs from it).
 
 With `SIDEHUB_SETUP_TOKEN` set (the command copied from SideHub), it then configures and starts the
 agent in the current folder (see [Configure](#configure)):
@@ -378,14 +387,15 @@ sidehub-agent service install
 ### Update
 
 Releases are published from version tags (`v1.0.x`) on this repository; the install scripts pull the
-release from GitHub. To update, re-run the install script, then restart the running agents so they pick
-up the new binaries:
+release from GitHub. To update, re-run the install script with `--restart`: it restarts the running agents
+on the new binaries (`sidehub-agent restart --all -d`, with the executable it installed, whatever the `PATH`):
 
 ```bash
-curl -fsSL https://api.sidehub.io/agent/install.sh | bash
-sidehub-agent restart --all -d
+curl -fsSL https://api.sidehub.io/agent/install.sh | bash -s -- --restart
 sidehub-agent status --all
 ```
+
+Run it from a terminal opened outside SideHub: the restart closes the terminals of the agents.
 
 On Windows, `install.ps1` stops the agents running from the install folder and restarts them itself.
 
@@ -396,7 +406,8 @@ On Windows, `install.ps1` stops the agents running from the install folder and r
 From 1.0.90, an agent can update itself when an owner or admin clicks "Update" in SideHub
 (`agent.update`). It reports in `agent.connected.selfUpdate` whether it can: it must run from an install
 folder (`.sidehub-agent-install`) that it can write, as well as the folder above (an install made with
-`sudo` for another user cannot, and keeps the command above). Windows comes later.
+`sudo` for another user cannot: the command above moves it to `~/.local` once, see [Linux / macOS](#linux--macos)).
+Windows comes later.
 
 1. **Download and check.** The release is downloaded straight from GitHub (this repository, compiled in; the
    backend only names a version, never a URL), then checked like the install scripts do: signed
@@ -530,7 +541,9 @@ It starts this folder's agent again after a reboot, for the current user, withou
 | Windows | scheduled task `SideHub Agent <folder>-<hash>` running `sidehub-agent start -d` | at logon | no |
 
 The unit and the LaunchAgent run the agent with the `PATH` of the shell that installed them (so `claude`
-from nvm or `~/.local/bin` resolves): run `service install` again after moving a CLI. They write the
+from nvm or `~/.local/bin` resolves): run `service install` again after moving a CLI. `sidehub-agent
+service refresh` writes every service and the boot entry of the machine again for the executable that runs
+it, with the current `PATH` (`install.sh` runs it when it moves the agent out of `/usr/local`). They write the
 usual log and PID files, so `status` and `logs` work as before, and `start`, `stop` and `restart` go
 through systemd / launchd (a plain kill would be undone by the restart policy).
 
