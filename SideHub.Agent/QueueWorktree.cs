@@ -14,7 +14,8 @@ public sealed record PreparedWorktree(string Path, string Branch, string? Setup,
 /// Where the tasks of the agent's queue run (doc 71): a git worktree of the agent's repository at
 /// <c>~/.sidehub/worktrees/&lt;agentId&gt;</c>, on its own branch <c>sidehub/queue-&lt;id&gt;</c> that follows the
 /// upstream of the branch checked out in the repository's folder (usually <c>origin/main</c>), so that its push lands
-/// there. Kept from one task to the next: dependencies are installed once (<see cref="ConfigFile"/>). The tabs opened by
+/// there. A folder's branch that follows nothing stands for the branch of the same name on its remote
+/// (<see cref="FolderBranchAsync"/>): never the branch the worktree was made from. Kept from one task to the next: dependencies are installed once (<see cref="ConfigFile"/>). The tabs opened by
 /// hand stay in the repository's folder, so the queue's work never mixes with the user's, nor in its reviews.
 /// <para>Before each task the branch is fetched and fast-forwarded, never rebased nor merged: commits already reviewed
 /// keep their hashes (doc 58 links them to their review). A branch that diverged (unpushed work while the remote moved
@@ -92,7 +93,7 @@ public sealed class QueueWorktree
                 if (fetched is not { Succeeded: true })
                     _log($"Queue worktree {Path}: fetch of {remote.Remote}/{remote.RemoteBranch} failed ({FirstLine(fetched?.Error) ?? "timed out"}), the last fetched state is used");
             }
-            var target = upstream?.Ref ?? (folderBranch is null ? null : $"refs/heads/{folderBranch}");
+            var target = await StartPointAsync(Path, folderBranch, upstream, ct);
             var behind = 0;
             if (target is not null)
             {
@@ -143,27 +144,62 @@ public sealed class QueueWorktree
         }
     }
 
-    /// <summary>The branch checked out in the repository's folder and what it follows, each null when there is none.</summary>
+    /// <summary>
+    /// The branch checked out in the repository's folder and where its work goes: its upstream, or, when it follows
+    /// nothing (a <c>develop</c> made by <c>git checkout -b</c> then pushed without <c>-u</c>), the branch of the same
+    /// name on the folder's remote (<c>origin</c>, else its only one), which a push creates if it is not there yet.
+    /// Otherwise the queue's branch would keep following the branch it was made from (<c>origin/main</c>) while catching
+    /// up with the folder's: the work of <c>develop</c> pushed onto <c>main</c>. Each null when there is none.
+    /// </summary>
     private async Task<(string? Branch, (string Ref, string Remote, string RemoteBranch)? Upstream)> FolderBranchAsync(
         string top, CancellationToken ct)
     {
         var branch = await Git(top, LocalTimeout, ct, "symbolic-ref", "--quiet", "--short", "HEAD")
             is { Succeeded: true } symbolic && symbolic.Output.Trim() is { Length: > 0 } name ? name : null;
-        return (branch, branch is null ? null : await OutgoingCommitsReader.UpstreamAsync(top, branch, ct));
+        if (branch is null)
+            return (null, null);
+        if (await OutgoingCommitsReader.UpstreamAsync(top, branch, ct) is { } upstream)
+            return (branch, upstream);
+        return (branch, await FolderRemoteAsync(top, ct) is { } remote ? ($"refs/remotes/{remote}/{branch}", remote, branch) : null);
     }
 
-    /// <summary>Sets the branch's upstream to <paramref name="upstream"/> unless it is already it.</summary>
+    /// <summary>The remote a push goes to when the branch follows none: <c>origin</c>, else the only one; null otherwise.</summary>
+    private static async Task<string?> FolderRemoteAsync(string top, CancellationToken ct)
+    {
+        if (await Git(top, LocalTimeout, ct, "remote") is not { Succeeded: true } remotes)
+            return null;
+        var names = remotes.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return names.Contains("origin") ? "origin" : names.Length == 1 ? names[0] : null;
+    }
+
+    /// <summary>Where the worktree starts from and catches up with: the remote branch when this machine has it, else the
+    /// folder's branch; null when neither.</summary>
+    private static async Task<string?> StartPointAsync(
+        string directory, string? folderBranch, (string Ref, string Remote, string RemoteBranch)? upstream, CancellationToken ct)
+    {
+        if (upstream is { } remote
+            && await Git(directory, LocalTimeout, ct, "rev-parse", "--verify", "--quiet", $"{remote.Ref}^{{commit}}") is { Succeeded: true })
+            return remote.Ref;
+        return folderBranch is null ? null : $"refs/heads/{folderBranch}";
+    }
+
+    /// <summary>Sets the branch's upstream to <paramref name="upstream"/> unless it is already it. Written in the config
+    /// rather than by <c>--set-upstream-to</c>, which refuses a remote branch not fetched yet (or not pushed yet).</summary>
     private async Task FollowAsync((string Ref, string Remote, string RemoteBranch) upstream, CancellationToken ct)
     {
         var current = await OutgoingCommitsReader.UpstreamAsync(Path, Branch, ct);
-        if (current?.Ref == upstream.Ref)
+        if (current is { } same && same.Remote == upstream.Remote && same.RemoteBranch == upstream.RemoteBranch)
             return;
         var name = $"{upstream.Remote}/{upstream.RemoteBranch}";
-        var tracked = await Git(Path, LocalTimeout, ct, "branch", $"--set-upstream-to={name}", Branch);
+        var tracked = await Git(Path, LocalTimeout, ct, "config", $"branch.{Branch}.remote", upstream.Remote) is { Succeeded: true }
+            ? await Git(Path, LocalTimeout, ct, "config", $"branch.{Branch}.merge", $"refs/heads/{upstream.RemoteBranch}")
+            : null;
         if (tracked is not { Succeeded: true })
-            _log($"Queue worktree {Path}: its branch does not follow {name} ({FirstLine(tracked?.Error) ?? "timed out"})");
+            _log($"Queue worktree {Path}: its branch does not follow {name} ({FirstLine(tracked?.Error) ?? "git config failed"})");
         else if (current is { } other)
             _log($"Queue worktree {Path}: its branch followed {other.Remote}/{other.RemoteBranch}, it follows {name} again so that its push lands there");
+        else
+            _log($"Queue worktree {Path}: its branch follows {name} so that its push lands there");
     }
 
     /// <summary>Commits of <paramref name="target"/> not in the worktree's HEAD; 0 when git cannot tell.</summary>
@@ -206,7 +242,7 @@ public sealed class QueueWorktree
         var add = hasBranch
             ? await Git(top, LocalTimeout * 3, ct, "worktree", "add", "--quiet", "--force", Path, Branch)
             : await Git(top, LocalTimeout * 3, ct, "worktree", "add", "--quiet", "--force", "-b", Branch, Path,
-                upstream?.Ref ?? folderBranch ?? "HEAD");
+                await StartPointAsync(top, folderBranch, upstream, ct) ?? "HEAD");
         if (add is not { Succeeded: true })
             return $"git worktree add failed ({FirstLine(add?.Error) ?? "timed out"})";
         _log($"Queue worktree created at {Path} on {Branch}{(upstream is { } u ? $", following {u.Remote}/{u.RemoteBranch}" : "")}");

@@ -199,6 +199,63 @@ public sealed class QueueWorktreeTests : IDisposable
     }
 
     [Fact]
+    public async Task A_folder_branch_that_follows_nothing_sends_the_queue_s_push_to_its_namesake_not_to_main()
+    {
+        if (!GitAvailable)
+            return;
+        CloneWithRemote();
+        var worktree = NewWorktree();
+        await worktree.PrepareAsync(Work, CancellationToken.None);
+        var main = Git(Remote, "rev-parse", "refs/heads/main");
+        // develop made in the folder and pushed without -u: it follows nothing, origin/develop exists.
+        Git(Work, "checkout", "-q", "-b", "develop");
+        Commit(Work, "develop.txt", "develop only");
+        Git(Work, "push", "-q", "origin", "develop");
+
+        await worktree.PrepareAsync(Work, CancellationToken.None);
+        Assert.Equal("origin/develop", Git(worktree.Path, "rev-parse", "--abbrev-ref", "@{u}"));
+        Assert.Equal(Git(Work, "rev-parse", "HEAD"), Git(worktree.Path, "rev-parse", "HEAD"));
+        Commit(worktree.Path, "task.txt", "task");
+        using var reporter = new Outgoing.OutgoingCommitsReporter(() => (worktree.Path, true), (_, _) => Task.FromResult(true),
+            _ => { }, ct => worktree.FollowFolderUpstreamAsync(Work, ct));
+
+        var push = await reporter.PushAsync("request-1", Git(worktree.Path, "rev-parse", "HEAD"), CancellationToken.None);
+
+        Assert.Null(push.Error);
+        Assert.Equal(Git(worktree.Path, "rev-parse", "HEAD"), Git(Remote, "rev-parse", "refs/heads/develop"));
+        Assert.Equal(main, Git(Remote, "rev-parse", "refs/heads/main"));
+        // The user's folder is left as it was.
+        Assert.Equal("", Git(Work, "for-each-ref", "--format=%(upstream)", "refs/heads/develop"));
+    }
+
+    [Fact]
+    public async Task A_folder_branch_never_pushed_has_the_queue_s_push_create_it_on_the_remote()
+    {
+        if (!GitAvailable)
+            return;
+        CloneWithRemote();
+        var worktree = NewWorktree();
+        await worktree.PrepareAsync(Work, CancellationToken.None);
+        var main = Git(Remote, "rev-parse", "refs/heads/main");
+        Git(Work, "checkout", "-q", "-b", "feature");
+        Commit(Work, "feature.txt", "local only");
+
+        var prepared = await worktree.PrepareAsync(Work, CancellationToken.None);
+        Assert.NotNull(prepared);
+        Assert.Equal(0, prepared.Behind);
+        Assert.Equal(Git(Work, "rev-parse", "HEAD"), Git(worktree.Path, "rev-parse", "HEAD"));
+        Commit(worktree.Path, "task.txt", "task");
+        var outgoing = await Outgoing.OutgoingCommitsReader.ReadAsync(worktree.Path, CancellationToken.None);
+        Assert.Equal("feature", outgoing.RemoteBranch);
+
+        var push = await Outgoing.OutgoingCommitsReader.PushAsync(worktree.Path, Git(worktree.Path, "rev-parse", "HEAD"), CancellationToken.None);
+
+        Assert.Null(push.Error);
+        Assert.Equal(Git(worktree.Path, "rev-parse", "HEAD"), Git(Remote, "rev-parse", "refs/heads/feature"));
+        Assert.Equal(main, Git(Remote, "rev-parse", "refs/heads/main"));
+    }
+
+    [Fact]
     public async Task A_worktree_removed_by_hand_is_created_again_on_its_branch()
     {
         if (!GitAvailable)
