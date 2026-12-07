@@ -124,6 +124,80 @@ public static partial class AgentService
         ? Exec("launchctl", "kickstart", "-k", LaunchdTarget(baseDirectory)).Ok
         : Exec("systemctl", "--user", "restart", UnitName(baseDirectory)).Ok;
 
+    public const string RefreshCommand = "sidehub-agent service refresh";
+
+    /// <summary>
+    /// The executable this folder's service names when it no longer exists: a service written before the agent moved
+    /// (install.sh moving an install that belongs to root to ~/.local) fails every 5 s while systemctl and launchctl
+    /// report it started. Null when it exists, or when there is no service to read.
+    /// </summary>
+    public static string? MissingExecutable(string baseDirectory)
+    {
+        var definition = DefinitionPath(baseDirectory);
+        if (!File.Exists(definition)) return null;
+        var content = File.ReadAllText(definition);
+        var executable = OperatingSystem.IsMacOS() ? PlistExecutable(content) : UnitExecutable(content);
+        return executable is not null && !File.Exists(executable) ? executable : null;
+    }
+
+    /// <summary>The executable of a unit's ExecStart, unquoted as <see cref="SystemdQuote"/> quoted it.</summary>
+    public static string? UnitExecutable(string unit)
+    {
+        var line = unit.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.StartsWith("ExecStart=", StringComparison.Ordinal));
+        if (line is null) return null;
+        var value = line["ExecStart=".Length..];
+        if (!value.StartsWith('"'))
+            return value.Split(' ', 2)[0].Replace("%%", "%");
+        var builder = new StringBuilder();
+        for (var i = 1; i < value.Length; i++)
+        {
+            if (value[i] == '\\' && i + 1 < value.Length) builder.Append(value[++i]);
+            else if (value[i] == '"') return builder.ToString().Replace("%%", "%");
+            else builder.Append(value[i]);
+        }
+        return null;
+    }
+
+    /// <summary>The first string of a LaunchAgent's ProgramArguments: the executable.</summary>
+    public static string? PlistExecutable(string plist)
+    {
+        var match = PlistProgramPattern().Match(plist);
+        return match.Success ? System.Net.WebUtility.HtmlDecode(match.Groups[1].Value) : null;
+    }
+
+    [GeneratedRegex(@"<key>ProgramArguments</key>\s*<array>\s*<string>([^<]*)</string>")]
+    private static partial Regex PlistProgramPattern();
+
+    /// <summary>
+    /// <c>systemctl start</c> (a <c>Type=simple</c> unit) and <c>launchctl kickstart</c> succeed once the process is
+    /// spawned: an agent that quits at once only shows in the journal. Waits for its PID file and a living process,
+    /// still there a moment later.
+    /// </summary>
+    public static bool WaitUntilRunning(string baseDirectory, TimeSpan timeout)
+    {
+        var manager = new DaemonManager(baseDirectory);
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (manager.IsRunning())
+            {
+                Thread.Sleep(2000);
+                if (manager.IsRunning()) return true;
+            }
+            else
+                Thread.Sleep(250);
+        }
+        return false;
+    }
+
+    /// <summary>Where to read why the service's agent didn't stay up.</summary>
+    public static IEnumerable<string> WhereToSeeWhy(string baseDirectory)
+    {
+        if (OperatingSystem.IsLinux())
+            yield return $"Why: journalctl --user -u {UnitName(baseDirectory)} -n 30";
+        yield return $"Agent log: {new DaemonManager(baseDirectory).LogFile}";
+    }
+
     private static int Install(string baseDirectory)
     {
         var configDir = Path.Combine(baseDirectory, AgentConfig.ConfigFolder);

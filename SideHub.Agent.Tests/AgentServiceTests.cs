@@ -36,6 +36,32 @@ public class AgentServiceTests
         Assert.DoesNotContain(RootPolicy.AllowFlag, unit);
     }
 
+    [Theory]
+    [InlineData("/home/ubuntu/.local/lib/sidehub-agent/sidehub-agent")]
+    [InlineData("/opt/My \"odd\" 100% agent/sidehub-agent")]
+    public void Unit_executable_is_read_back_as_the_unit_wrote_it(string executable)
+    {
+        var unit = AgentService.SystemdUnit("/home/me/app", executable, "/usr/bin", allowRoot: true);
+
+        Assert.Equal(executable, AgentService.UnitExecutable(unit));
+    }
+
+    [Fact]
+    public void Unit_without_exec_start_names_no_executable()
+    {
+        Assert.Null(AgentService.UnitExecutable("[Service]\nType=simple\n"));
+    }
+
+    [Theory]
+    [InlineData("/Users/me/.local/lib/sidehub-agent/sidehub-agent")]
+    [InlineData("/Users/me/A & <B>/sidehub-agent")]
+    public void Plist_executable_is_read_back_as_the_plist_wrote_it(string executable)
+    {
+        var plist = AgentService.LaunchdPlist("io.sidehub.agent.app-12345678", "/Users/me/app", executable, "/usr/bin", allowRoot: false);
+
+        Assert.Equal(executable, AgentService.PlistExecutable(plist));
+    }
+
     [Fact]
     public void Systemd_unit_escapes_specifiers_and_quotes()
     {

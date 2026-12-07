@@ -30,14 +30,38 @@ public static class Commands
 
     private static int StartService(string baseDirectory)
     {
+        if (!ServiceCanRun(baseDirectory)) return 1;
         if (!AgentService.Start(baseDirectory))
         {
             Console.WriteLine("[SideHub] Error: the service didn't start (`sidehub-agent service status`)");
             return 1;
         }
+        if (!StayedUp(baseDirectory)) return 1;
         Console.WriteLine("[SideHub] Agent started by its service");
         Console.WriteLine("[SideHub] Use 'sidehub-agent logs' to view logs");
         return 0;
+    }
+
+    /// <summary>How long a service gets to bring its agent up before start and restart say it failed.</summary>
+    private static readonly TimeSpan ServiceStartCheck = TimeSpan.FromSeconds(15);
+
+    /// <summary>A service that names an executable gone since (the agent moved) would fail every 5 s: say so instead.</summary>
+    private static bool ServiceCanRun(string baseDirectory)
+    {
+        if (AgentService.MissingExecutable(baseDirectory) is not { } missing) return true;
+        Console.WriteLine($"[SideHub] Error: the service of this folder starts {missing}, which no longer exists (the agent was moved).");
+        Console.WriteLine($"[SideHub] Point the services to the installed agent, which restarts them: {AgentService.RefreshCommand}");
+        return false;
+    }
+
+    /// <summary>The service reports success once the agent is spawned: check it is still running.</summary>
+    private static bool StayedUp(string baseDirectory)
+    {
+        if (AgentService.WaitUntilRunning(baseDirectory, ServiceStartCheck)) return true;
+        Console.WriteLine("[SideHub] Error: the service started the agent, but it didn't stay up");
+        foreach (var line in AgentService.WhereToSeeWhy(baseDirectory))
+            Console.WriteLine($"[SideHub] {line}");
+        return false;
     }
 
     /// <summary>
@@ -409,13 +433,15 @@ public static class Commands
         if (daemon && AgentService.IsSupervised(baseDirectory))
         {
             Console.WriteLine($"[SideHub] Restarting agent in {baseDirectory} through its service...");
-            if (AgentService.Restart(baseDirectory))
+            if (!ServiceCanRun(baseDirectory)) return 1;
+            if (!AgentService.Restart(baseDirectory))
             {
-                Console.WriteLine("[SideHub] Agent restarted");
-                return 0;
+                Console.WriteLine("[SideHub] Error: the service didn't restart (`sidehub-agent service status`)");
+                return 1;
             }
-            Console.WriteLine("[SideHub] Error: the service didn't restart (`sidehub-agent service status`)");
-            return 1;
+            if (!StayedUp(baseDirectory)) return 1;
+            Console.WriteLine("[SideHub] Agent restarted");
+            return 0;
         }
 
         if (manager.IsRunning())

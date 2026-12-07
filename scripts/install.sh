@@ -377,6 +377,19 @@ remove_old_install() {
         echo "     $command"
         return
     fi
+    # A service still starting the old executable (service refresh failed or didn't run) runs no agent either, so
+    # pgrep sees nothing: removing the folder would leave it failing every 5 s, and the agent offline
+    local still_named
+    still_named=$(grep -l -F "$OLD_INSTALL_DIR/" \
+        "${XDG_CONFIG_HOME:-$HOME/.config}"/systemd/user/sidehub-agent-*.service \
+        "$HOME"/Library/LaunchAgents/io.sidehub.agent.*.plist 2> /dev/null || true)
+    if [ -n "$still_named" ]; then
+        echo "⚠️  These services still start the agent from $OLD_INSTALL_DIR, so it stays in place:"
+        printf '     %s\n' $still_named
+        echo "   Point them to the new install with: $BIN_LINK service refresh"
+        echo "   then remove the old one: $command"
+        return
+    fi
     if command -v sudo &> /dev/null && { sudo -n true 2> /dev/null || { can_ask && echo "🔐 Removing the old install: sudo asks for your password." && sudo -v; }; } \
         && sudo rm -rf "$OLD_INSTALL_DIR" && { [ ${#links[@]} -eq 0 ] || sudo rm -f "${links[@]}"; }; then
         echo "✓ Old install removed from $OLD_INSTALL_DIR"
