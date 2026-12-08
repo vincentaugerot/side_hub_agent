@@ -1973,6 +1973,12 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
                     break;
                 // A local test execution is over (finished, canceled or in error): its application is stopped, and a
                 // start of it still waiting gives up. Off the loop: killing its processes takes a moment.
+                case "task.worktree.status.request":
+                    RunInBackground("task.worktree.status.request", () => HandleTaskWorktreeStatusRequestAsync(message, ct));
+                    break;
+                case "task.handoff.request":
+                    RunInBackground("task.handoff.request", () => HandleTaskHandoffRequestAsync(message, ct));
+                    break;
                 case "task.worktrees.active":
                     RunInBackground("task.worktrees.active", () => HandleTaskWorktreesActiveAsync(message, ct));
                     break;
@@ -2675,7 +2681,8 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
                      && message.AdditionalEnv?.GetValueOrDefault(QueueWorktree.PlaceVariable) == TaskWorktrees.TaskPlace
                      && message.AdditionalEnv?.GetValueOrDefault(TaskIdVariable) is { Length: > 0 } worktreeTaskId)
             {
-                var prepared = await _taskWorktrees.PrepareAsync(_workingDirectory, worktreeTaskId, ct);
+                var prepared = await _taskWorktrees.PrepareAsync(_workingDirectory, worktreeTaskId, ct,
+                    message.AdditionalEnv?.GetValueOrDefault(TaskWorktrees.BranchVariable));
                 if (prepared.Refusal is { } refusal)
                 {
                     await TrySendAsync(new PtyStartRefusedMessage
@@ -3020,6 +3027,49 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
         {
             TaskId = state.TaskId, RunId = run.RunId, Path = state.Path, Branch = state.Branch, Head = state.Head,
         }, CancellationToken.None);
+    }
+
+    /// <summary><c>task.worktree.status.request</c>: what the task's worktree holds, for "Passer la main".</summary>
+    private async Task HandleTaskWorktreeStatusRequestAsync(IncomingMessage message, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(message.RequestId) || string.IsNullOrEmpty(message.TaskId))
+        {
+            Log("task.worktree.status.request ignored: requestId and taskId are required");
+            return;
+        }
+        var status = await _taskWorktrees.StatusAsync(message.TaskId, ct);
+        await SendAsync(new TaskWorktreeStatusMessage
+        {
+            RequestId = message.RequestId, TaskId = message.TaskId, Path = status.Path, Branch = status.Branch, Head = status.Head,
+            Changes = status.Changes.Select(c => new TaskWorktreeChangeItem { Path = c.Path, Status = c.Status }).ToList(),
+            ChangesTruncated = status.ChangesTruncated, Ahead = status.Ahead, Upstream = status.Upstream, Error = status.Error,
+        }, ct);
+    }
+
+    /// <summary><c>task.handoff.request</c>: the task's work committed and pushed to origin for the next person's agent;
+    /// the worktree's state goes out as at the end of a run (<c>task.worktree</c>) before the answer.</summary>
+    private async Task HandleTaskHandoffRequestAsync(IncomingMessage message, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(message.RequestId) || string.IsNullOrEmpty(message.TaskId))
+        {
+            Log("task.handoff.request ignored: requestId and taskId are required");
+            return;
+        }
+        var result = await _taskWorktrees.HandOverAsync(message.TaskId, message.Branch, message.CommitMessage, ct);
+        if (result.Outcome != TaskHandoffOutcomes.NoWorktree)
+        {
+            var othersWorking = _ptyTaskWorktrees.Values.Any(run => QueueWorktree.SamePath(run.Path, result.Path));
+            if (await _taskWorktrees.ReleaseAsync(result.Path, othersWorking, ct) is { } state)
+                await TrySendAsync(new TaskWorktreeMessage
+                {
+                    TaskId = state.TaskId, Path = state.Path, Branch = state.Branch, Head = state.Head,
+                }, ct);
+        }
+        await SendAsync(new TaskHandoffMessage
+        {
+            RequestId = message.RequestId, TaskId = message.TaskId, Outcome = result.Outcome,
+            Branch = result.Branch, Head = result.Head, Detail = result.Detail,
+        }, ct);
     }
 
     /// <summary><c>task.worktrees.active</c>: the tasks still led by a workflow on this agent. The worktrees of the others

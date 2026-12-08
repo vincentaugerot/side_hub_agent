@@ -23,13 +23,20 @@ public sealed record TaskWorktreeState(string TaskId, string Path, string? Branc
 /// and detaches the worktree on the same commit, so the developer can check it out in their own folder between two steps.
 /// The next run checks it out again at its tip of the moment, with whatever the developer committed on it; when it is
 /// checked out elsewhere at that moment, the run is refused with where, never started detached under the developer.</para>
+/// <para>When the backend names the ticket's branch (<see cref="BranchVariable"/>: a step by hand on another person's
+/// agent), it is fetched from <c>origin</c> first: created here to follow <c>origin/&lt;branch&gt;</c>, or fast-forwarded to it;
+/// a branch that diverged refuses the run with what to do, never rewritten. The branch travels from one machine to the
+/// next through <c>origin</c>: the person who finishes hands it over (<see cref="HandOverAsync"/>), the next one fetches it.</para>
 /// <para>Removed when the backend no longer lists its task as active (<c>task.worktrees.active</c>), or after 30 days
 /// unused, only when it holds no uncommitted change: the branch stays, with its commits. Never <c>git worktree prune</c>.</para>
 /// </summary>
-public sealed class TaskWorktrees
+public sealed partial class TaskWorktrees
 {
     /// <summary>In a pty.start's environment (<see cref="QueueWorktree.PlaceVariable"/>): the run works in its task's worktree.</summary>
     public const string TaskPlace = "task";
+    /// <summary>In a pty.start's environment: the ticket's branch as the backend knows it, to fetch from <c>origin</c>.</summary>
+    public const string BranchVariable = "SIDEHUB_TASK_BRANCH";
+    private const string Remote = "origin";
     public static readonly TimeSpan Unused = TimeSpan.FromDays(30);
 
     // The backend waits 10 s for pty.started: the fetch must not use them (the last fetched state will do).
@@ -64,7 +71,10 @@ public sealed class TaskWorktrees
     /// <see cref="TaskWorktreePreparation.InFolder"/> when no worktree can be used (not a repository, git failing): the
     /// run works in the agent's folder, as before.
     /// </summary>
-    public async Task<TaskWorktreePreparation> PrepareAsync(string repositoryDirectory, string taskId, CancellationToken ct)
+    /// <param name="taskBranch">The ticket's branch named by the backend (<see cref="BranchVariable"/>), fetched from
+    /// <c>origin</c> and taken as the task's; null, or absent from <c>origin</c>: the branch this machine noted, if any.</param>
+    public async Task<TaskWorktreePreparation> PrepareAsync(
+        string repositoryDirectory, string taskId, CancellationToken ct, string? taskBranch = null)
     {
         var path = PathOf(taskId);
         var gate = _locks.GetOrAdd(Key(taskId), _ => new SemaphoreSlim(1, 1));
@@ -76,8 +86,25 @@ public sealed class TaskWorktrees
             var top = repository.TopLevel;
             var state = LoadState(path) ?? new State { TaskId = taskId };
 
-            if (!File.Exists(System.IO.Path.Combine(path, ".git")) && await CreateAsync(top, path, ct) is { } failure)
+            // Fetched before the worktree is made: a new one then starts from the ticket's branch, without a second fetch.
+            string? remoteBranch = null;
+            if (taskBranch is { Length: > 0 })
+            {
+                if (await ValidBranchNameAsync(top, taskBranch, ct))
+                    remoteBranch = await FetchTaskBranchAsync(top, path, taskBranch, ct);
+                else
+                    _log($"Task worktree {path}: {taskBranch} is not a valid branch name, ignored");
+            }
+
+            if (!File.Exists(System.IO.Path.Combine(path, ".git")) && await CreateAsync(top, path, remoteBranch, ct) is { } failure)
                 return InFolder(failure);
+
+            if (remoteBranch is not null)
+            {
+                if (await FollowOriginAsync(top, path, taskBranch!, remoteBranch, ct) is { } diverged)
+                    return new TaskWorktreePreparation(null, diverged);
+                state.Branch = taskBranch;
+            }
 
             if (state.Branch is not null && await CheckOutAsync(top, path, state, ct) is { } refusal)
                 return new TaskWorktreePreparation(null, refusal);
@@ -217,15 +244,16 @@ public sealed class TaskWorktrees
     public bool IsTaskWorktree(string path) =>
         System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path)) is { } parent && QueueWorktree.SamePath(parent, Directory);
 
-    /// <summary>Created detached at the tip of the default branch (fetched), else of the folder's HEAD; null when done.</summary>
-    private async Task<string?> CreateAsync(string top, string path, CancellationToken ct)
+    /// <summary>Created detached at <paramref name="startAt"/> (the ticket's branch on origin, just fetched), else at the
+    /// tip of the default branch (fetched), else of the folder's HEAD; null when done.</summary>
+    private async Task<string?> CreateAsync(string top, string path, string? startAt, CancellationToken ct)
     {
         if (System.IO.Directory.Exists(path) && System.IO.Directory.EnumerateFileSystemEntries(path).Any())
             return $"{path} exists and is not a worktree";
         PrivateFiles.CreateDirectory(Directory);
 
-        var start = "HEAD";
-        if (await QueueWorktree.Git(top, LocalTimeout, ct, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD") is { Succeeded: true } originHead
+        var start = startAt ?? "HEAD";
+        if (startAt is null && await QueueWorktree.Git(top, LocalTimeout, ct, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD") is { Succeeded: true } originHead
             && originHead.Output.Trim() is { Length: > 0 } remoteRef && remoteRef.StartsWith("refs/remotes/origin/", StringComparison.Ordinal))
         {
             var branch = remoteRef["refs/remotes/origin/".Length..];
@@ -256,11 +284,8 @@ public sealed class TaskWorktrees
             state.Branch = null;
             return null;
         }
-        if (await QueueWorktree.CheckedOutElsewhereAsync(top, branch, path, ct) is { } elsewhere)
-        {
-            _log($"Task worktree {path} not used: its branch {branch} is checked out in {elsewhere}");
-            return $"The branch {branch} of this task is checked out in {elsewhere}. Check out another branch there (commit or stash first), then run the step again: the agent works on the branch in its own worktree.";
-        }
+        if (await CheckedOutElsewhereAsync(top, path, branch, ct) is { } refusal)
+            return refusal;
         var checkedOut = await Git(path, ct, "checkout", "--quiet", branch);
         if (checkedOut is not { Succeeded: true })
         {
@@ -271,6 +296,99 @@ public sealed class TaskWorktrees
         _log($"Task worktree {path} back on {branch}");
         return null;
     }
+
+    /// <summary>The refusal said when <paramref name="branch"/> is checked out in another folder than the task's worktree
+    /// (the developer's); null when it is not.</summary>
+    private async Task<string?> CheckedOutElsewhereAsync(string top, string path, string branch, CancellationToken ct)
+    {
+        if (await QueueWorktree.CheckedOutElsewhereAsync(top, branch, path, ct) is not { } elsewhere)
+            return null;
+        _log($"Task worktree {path} not used: its branch {branch} is checked out in {elsewhere}");
+        return $"The branch {branch} of this task is checked out in {elsewhere}. Check out another branch there (commit or stash first), then run the step again: the agent works on the branch in its own worktree.";
+    }
+
+    /// <summary>
+    /// <c>git fetch origin &lt;branch&gt;</c>, within the short delay of a run's start: the remote-tracking ref of the
+    /// ticket's branch (<c>refs/remotes/origin/&lt;branch&gt;</c>) when this machine has it afterwards (the last fetched
+    /// state when the fetch fails); null when origin has no such branch, or this machine never fetched it.
+    /// </summary>
+    private async Task<string?> FetchTaskBranchAsync(string top, string path, string branch, CancellationToken ct)
+    {
+        var tracking = $"refs/remotes/{Remote}/{branch}";
+        var fetched = await QueueWorktree.Git(top, FetchTimeout, ct, keepSsh: true,
+            "fetch", "--quiet", "--no-tags", Remote, $"+refs/heads/{branch}:{tracking}");
+        var known = await Git(top, ct, "rev-parse", "--verify", "--quiet", $"{tracking}^{{commit}}") is { Succeeded: true };
+        if (fetched is { Succeeded: true })
+            _log($"Task worktree {path} fetched {Remote}/{branch}");
+        else if (known)
+            _log($"Task worktree {path}: fetch of {Remote}/{branch} failed ({QueueWorktree.FirstLine(fetched?.Error) ?? "timed out"}), the last fetched state is used");
+        else
+            _log($"Task worktree {path}: {Remote}/{branch} not found ({QueueWorktree.FirstLine(fetched?.Error) ?? "timed out"}), the run starts as before");
+        return known ? tracking : null;
+    }
+
+    /// <summary>
+    /// The local <paramref name="branch"/> brought to <paramref name="tracking"/> (its tip on origin, just fetched):
+    /// created to follow it when this machine has none, fast-forwarded when it is behind, left alone when it is ahead
+    /// (commits of this machine not pushed yet). A refusal for the person when it diverged, or when it is checked out in
+    /// another folder (never moved under the developer); null otherwise.
+    /// </summary>
+    private async Task<string?> FollowOriginAsync(string top, string path, string branch, string tracking, CancellationToken ct)
+    {
+        var local = $"refs/heads/{branch}";
+        if (await Git(top, ct, "rev-parse", "--verify", "--quiet", $"{local}^{{commit}}") is not { Succeeded: true } localTip)
+        {
+            var created = await Git(top, ct, "branch", "--quiet", "--track", branch, tracking);
+            if (created is not { Succeeded: true })
+            {
+                var error = QueueWorktree.FirstLine(created?.Error) ?? "timed out";
+                _log($"Task worktree {path} not used: git branch {branch} failed ({error})");
+                return $"The agent could not create the branch {branch} of this task from {Remote}/{branch}: {error}.";
+            }
+            _log($"Task worktree {path}: {branch} created from {Remote}/{branch}, which it follows");
+            return null;
+        }
+        if (await CheckedOutElsewhereAsync(top, path, branch, ct) is { } elsewhere)
+            return elsewhere;
+
+        var localSha = localTip.Output.Trim();
+        var remoteSha = await Git(top, ct, "rev-parse", $"{tracking}^{{commit}}") is { Succeeded: true } r ? r.Output.Trim() : null;
+        if (remoteSha is null || remoteSha == localSha)
+            return null;
+        if (await Git(top, ct, "merge-base", "--is-ancestor", remoteSha, localSha) is { ExitCode: 0 })
+        {
+            _log($"Task worktree {path}: {branch} is ahead of {Remote}/{branch} (commits of this machine not pushed yet), kept");
+            return null;
+        }
+        if (await Git(top, ct, "merge-base", "--is-ancestor", localSha, remoteSha) is not { ExitCode: 0 })
+        {
+            var counts = await Git(top, ct, "rev-list", "--left-right", "--count", $"{localSha}...{remoteSha}") is { Succeeded: true } c
+                         && c.Output.Split('\t', StringSplitOptions.TrimEntries) is [var mine, var theirs] ? (mine, theirs) : ("some", "some");
+            _log($"Task worktree {path} not used: {branch} diverged from {Remote}/{branch} ({counts.Item1} commit(s) here, {counts.Item2} there)");
+            return $"The branch {branch} of this task diverged: this machine has {counts.Item1} commit(s) that {Remote} does not have, and {Remote} has {counts.Item2} that this machine does not have."
+                   + $" In a folder of this repository, check out {branch}, integrate {Remote}/{branch} (git pull, merging or rebasing as your team does), push it, then run the step again."
+                   + " The agent never rewrites the ticket's branch by itself.";
+        }
+
+        // Checked out in the task's worktree (a run still works there): moved with its files. Otherwise only the ref moves,
+        // and only if nothing else moved it meanwhile.
+        var forwarded = await Git(path, ct, "symbolic-ref", "--quiet", "--short", "HEAD") is { Succeeded: true } current
+                        && current.Output.Trim() == branch
+            ? await Git(path, ct, "merge", "--ff-only", "--quiet", tracking)
+            : await Git(top, ct, "update-ref", local, remoteSha, localSha);
+        if (forwarded is not { Succeeded: true })
+        {
+            var error = QueueWorktree.FirstLine(forwarded?.Error) ?? "timed out";
+            _log($"Task worktree {path} not used: fast-forward of {branch} to {Remote}/{branch} failed ({error})");
+            return $"The agent could not bring the branch {branch} of this task up to {Remote}/{branch}: {error}.";
+        }
+        _log($"Task worktree {path}: {branch} fast-forwarded to {Remote}/{branch} ({remoteSha[..Math.Min(8, remoteSha.Length)]})");
+        return null;
+    }
+
+    /// <summary>A name git takes for a branch (never an option, never a ref outside refs/heads).</summary>
+    private static async Task<bool> ValidBranchNameAsync(string top, string branch, CancellationToken ct) =>
+        !branch.StartsWith('-') && await Git(top, ct, "check-ref-format", $"refs/heads/{branch}") is { Succeeded: true };
 
     private TaskWorktreePreparation InFolder(string reason)
     {

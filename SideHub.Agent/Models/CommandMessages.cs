@@ -174,6 +174,18 @@ public class IncomingMessage
     [JsonPropertyName("head")]
     public string? Head { get; init; }
 
+    /// <summary><c>task.worktree.status.request</c>, <c>task.handoff.request</c>: the task whose worktree is meant.</summary>
+    [JsonPropertyName("taskId")]
+    public string? TaskId { get; init; }
+
+    /// <summary><c>task.handoff.request</c>: the branch to make when the task's worktree is on none.</summary>
+    [JsonPropertyName("branch")]
+    public string? Branch { get; init; }
+
+    /// <summary><c>task.handoff.request</c>: the commit message of the changed files.</summary>
+    [JsonPropertyName("message")]
+    public string? CommitMessage { get; init; }
+
     /// <summary>review.diff.request: which round of the review.</summary>
     [JsonPropertyName("round")]
     public int? Round { get; init; }
@@ -352,6 +364,86 @@ public class TaskWorktreeMessage
 
     [JsonPropertyName("head")]
     public string? Head { get; init; }
+}
+
+/// <summary>Answer to <c>task.worktree.status.request</c>: what the task's worktree holds, for "Passer la main". Read
+/// locally, no fetch. <c>error</c>: <c>no-worktree</c> (this agent has none for the task), <c>git-failed</c>.</summary>
+public class TaskWorktreeStatusMessage
+{
+    [JsonPropertyName("type")]
+    public string Type => "task.worktree.status";
+
+    [JsonPropertyName("requestId")]
+    public required string RequestId { get; init; }
+
+    [JsonPropertyName("taskId")]
+    public required string TaskId { get; init; }
+
+    [JsonPropertyName("path")]
+    public required string Path { get; init; }
+
+    /// <summary>The ticket's branch (checked out, or the one the worktree is detached on); null when on none.</summary>
+    [JsonPropertyName("branch")]
+    public string? Branch { get; init; }
+
+    [JsonPropertyName("head")]
+    public string? Head { get; init; }
+
+    /// <summary>The files not committed, <see cref="SideHub.Agent.TaskWorktrees.MaxChanges"/> at most.</summary>
+    [JsonPropertyName("changes")]
+    public required List<TaskWorktreeChangeItem> Changes { get; init; }
+
+    [JsonPropertyName("changesTruncated")]
+    public bool ChangesTruncated { get; init; }
+
+    /// <summary>Commits not on the upstream (not on any branch of origin without one), as of the last fetch.</summary>
+    [JsonPropertyName("ahead")]
+    public int? Ahead { get; init; }
+
+    /// <summary>What the branch follows (<c>origin/feature/x</c>); null when nothing.</summary>
+    [JsonPropertyName("upstream")]
+    public string? Upstream { get; init; }
+
+    [JsonPropertyName("error")]
+    public string? Error { get; init; }
+}
+
+public class TaskWorktreeChangeItem
+{
+    [JsonPropertyName("path")]
+    public required string Path { get; init; }
+
+    /// <summary><c>modified</c>, <c>added</c>, <c>deleted</c>, <c>renamed</c>, <c>untracked</c>, <c>conflicted</c>.</summary>
+    [JsonPropertyName("status")]
+    public required string Status { get; init; }
+}
+
+/// <summary>Answer to <c>task.handoff.request</c>, sent after the <c>task.worktree</c> that announces the worktree's
+/// state. <c>outcome</c>: <c>pushed</c>, <c>nothing</c>, <c>rejected</c>, <c>failed</c>, <c>no-worktree</c>,
+/// <c>no-branch</c>.</summary>
+public class TaskHandoffMessage
+{
+    [JsonPropertyName("type")]
+    public string Type => "task.handoff";
+
+    [JsonPropertyName("requestId")]
+    public required string RequestId { get; init; }
+
+    [JsonPropertyName("taskId")]
+    public required string TaskId { get; init; }
+
+    [JsonPropertyName("outcome")]
+    public required string Outcome { get; init; }
+
+    [JsonPropertyName("branch")]
+    public string? Branch { get; init; }
+
+    [JsonPropertyName("head")]
+    public string? Head { get; init; }
+
+    /// <summary>Why it did not push: a sentence, or the last line git wrote (credentials of URLs masked).</summary>
+    [JsonPropertyName("detail")]
+    public string? Detail { get; init; }
 }
 
 public class PtyStartRefusedMessage
