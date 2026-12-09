@@ -190,6 +190,74 @@ public sealed class TaskHandoffTests : IDisposable
     }
 
     [Fact]
+    public async Task A_folder_git_does_not_follow_yet_is_listed_file_by_file_and_the_hand_over_commits_those_files()
+    {
+        if (!GitAvailable)
+            return;
+        TwoMachines();
+        var worktrees = AliceWorktrees();
+        var path = (await worktrees.PrepareAsync(Alice, TaskId, CancellationToken.None)).Worktree!.Path;
+        Git(path, "checkout", "-q", "-b", Branch);
+        File.WriteAllText(Path.Combine(path, "readme.txt"), "changed");
+        var change = Path.Combine(path, "openspec", "changes", "pay-1234-plafonner-frais");
+        Directory.CreateDirectory(Path.Combine(change, "specs", "fees"));
+        File.WriteAllText(Path.Combine(change, "proposal.md"), "# Proposal");
+        File.WriteAllText(Path.Combine(change, "tasks.md"), "- [ ] cap the fees");
+        File.WriteAllText(Path.Combine(change, "specs", "fees", "spec.md"), "# Fees");
+
+        var status = await worktrees.StatusAsync(TaskId, CancellationToken.None);
+
+        Assert.Null(status.Error);
+        Assert.False(status.ChangesTruncated);
+        TaskWorktreeChange[] expected =
+        [
+            new("openspec/changes/pay-1234-plafonner-frais/proposal.md", "untracked"),
+            new("openspec/changes/pay-1234-plafonner-frais/specs/fees/spec.md", "untracked"),
+            new("openspec/changes/pay-1234-plafonner-frais/tasks.md", "untracked"),
+            new("readme.txt", "modified"),
+        ];
+        Assert.Equal(expected, status.Changes.OrderBy(c => c.Path, StringComparer.Ordinal));
+
+        var handed = await worktrees.HandOverAsync(TaskId, null, "Cap the fees", CancellationToken.None);
+
+        // The commit holds what the window listed, nothing more, nothing less.
+        Assert.Equal(TaskHandoffOutcomes.Pushed, handed.Outcome);
+        var committed = Git(path, "show", "--name-only", "--format=", "HEAD").Split('\n').Order(StringComparer.Ordinal);
+        Assert.Equal(expected.Select(c => c.Path), committed);
+        Assert.Contains(_log, line => line.Contains("4 changed file(s) committed"));
+        Assert.Empty((await worktrees.StatusAsync(TaskId, CancellationToken.None)).Changes);
+    }
+
+    [Fact]
+    public async Task Past_the_most_changes_listed_the_list_is_cut_and_says_so_and_the_hand_over_still_commits_them_all()
+    {
+        if (!GitAvailable)
+            return;
+        TwoMachines();
+        var worktrees = AliceWorktrees();
+        var path = (await worktrees.PrepareAsync(Alice, TaskId, CancellationToken.None)).Worktree!.Path;
+        Git(path, "checkout", "-q", "-b", Branch);
+        var generated = Path.Combine(path, "generated");
+        Directory.CreateDirectory(generated);
+        const int files = TaskWorktrees.MaxChanges + 5;
+        for (var i = 0; i < files; i++)
+            File.WriteAllText(Path.Combine(generated, $"file-{i:D3}.txt"), $"{i}");
+
+        var status = await worktrees.StatusAsync(TaskId, CancellationToken.None);
+
+        Assert.Null(status.Error);
+        Assert.True(status.ChangesTruncated);
+        Assert.Equal(TaskWorktrees.MaxChanges, status.Changes.Count);
+        Assert.All(status.Changes, c => Assert.Equal(TaskWorktreeChangeKinds.Untracked, c.Status));
+        Assert.All(status.Changes, c => Assert.StartsWith("generated/file-", c.Path));
+
+        var handed = await worktrees.HandOverAsync(TaskId, null, "Generated files", CancellationToken.None);
+
+        Assert.Equal(TaskHandoffOutcomes.Pushed, handed.Outcome);
+        Assert.Equal(files, Git(path, "show", "--name-only", "--format=", "HEAD").Split('\n').Length);
+    }
+
+    [Fact]
     public async Task Handing_over_again_with_nothing_new_pushes_nothing()
     {
         if (!GitAvailable)

@@ -230,10 +230,12 @@ public sealed partial class TaskWorktrees
         return null;
     }
 
-    /// <summary>The files not committed (<c>git status</c>, ignored files left out); null when git fails.</summary>
+    /// <summary>The files not committed (<c>git status</c>, ignored files left out); null when git fails. A folder git
+    /// does not follow yet is listed file by file (<c>--untracked-files=all</c>): the person sees what the hand-over
+    /// will commit, not only the folder's name.</summary>
     private static async Task<List<TaskWorktreeChange>?> ChangesAsync(string path, CancellationToken ct)
     {
-        if (await Git(path, ct, "status", "--porcelain=v1", "-z") is not { Succeeded: true } status)
+        if (await Git(path, ct, "status", "--porcelain=v1", "-z", "--untracked-files=all") is not { Succeeded: true } status)
             return null;
         var changes = new List<TaskWorktreeChange>();
         var entries = status.Output.Split('\0');
