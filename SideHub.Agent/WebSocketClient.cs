@@ -1972,6 +1972,9 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
                 case "files.changes.request":
                     RunInBackground("files.changes.request", () => HandleFilesChangesRequestAsync(message, ct));
                     break;
+                case "files.search.request":
+                    RunInBackground("files.search.request", () => HandleFilesSearchRequestAsync(message, ct));
+                    break;
                 case "prerequisites.check":
                     RunInBackground("prerequisites.check", () => HandlePrerequisitesCheckAsync(message, ct));
                     break;
@@ -3339,6 +3342,39 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
             Error = file.Error,
             Original = original?.Content,
             OriginalError = original?.Error,
+        }, ct);
+    }
+
+    /// <summary>
+    /// A search of the code explorer (lot 3) in the place's repository: « Aller au fichier », a text, the probable
+    /// definitions or the references of a symbol. The query is logged by its length only: it can say what the code holds.
+    /// </summary>
+    private async Task HandleFilesSearchRequestAsync(IncomingMessage message, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(message.RequestId))
+        {
+            Log("files.search.request ignored: requestId is required");
+            return;
+        }
+        var kind = message.SearchKind ?? string.Empty;
+        if (await FilesPlaceAsync(message.PtySessionId, ct) is not { } place)
+        {
+            Log($"Search not run: PTY {message.PtySessionId} is gone");
+            await SendAsync(new FilesSearchMessage { RequestId = message.RequestId, Error = FileExplorer.NoPlace }, ct);
+            return;
+        }
+        var listing = place.Repository
+            ? await FileSearch.SearchAsync(place.Directory, kind, message.Query, message.Path, FilesMask(), ct)
+            : new SearchListing(null, false, FileChanges.NoRepository);
+        Log($"Search ({kind}, {message.Query?.Length ?? 0} chars) in {place.Directory}: "
+            + (listing.Error ?? $"{listing.Results!.Count} results{(listing.Truncated ? " (truncated)" : "")}"));
+        await SendAsync(new FilesSearchMessage
+        {
+            RequestId = message.RequestId,
+            Place = PlaceOf(place),
+            Results = listing.Results?.Select(r => new FilesSearchResult { Path = r.Path, Line = r.Line, Column = r.Column, Preview = r.Preview }).ToList(),
+            Truncated = listing.Truncated,
+            Error = listing.Error,
         }, ct);
     }
 

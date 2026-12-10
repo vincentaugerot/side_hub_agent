@@ -50,38 +50,10 @@ public static class GitCommand
         bool keepSshEnvironment = false, CancellationToken ct = default,
         IReadOnlyDictionary<string, string>? environment = null)
     {
-        // Never a bare "git": it would be looked up in the working directory (the repository) first.
-        if (ExecutableResolver.Resolve("git") is not { } gitPath)
-            return null;
         try
         {
-            var psi = new ProcessStartInfo(gitPath)
-            {
-                WorkingDirectory = workingDirectory,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                // git writes UTF-8 (commit messages, branch names); .NET would decode it with the
-                // console code page on Windows.
-                StandardOutputEncoding = Encoding.UTF8,
-                StandardErrorEncoding = Encoding.UTF8,
-            };
-            foreach (var arg in SafeConfig.Concat(args))
-                psi.ArgumentList.Add(arg);
-            // The daemon's environment must not steer git either (GIT_DIR, GIT_CONFIG_PARAMETERS,
-            // GIT_CONFIG_COUNT/KEY/VALUE could point it elsewhere or undo the overrides above).
-            foreach (var name in psi.Environment.Keys
-                         .Where(k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase))
-                         .Where(k => !keepSshEnvironment || !SshVariables.Contains(k))
-                         .ToList())
-                psi.Environment.Remove(name);
-            // Never take the index lock away from the user's own git commands for a mere refresh.
-            psi.Environment["GIT_OPTIONAL_LOCKS"] = "0";
-            psi.Environment["GIT_TERMINAL_PROMPT"] = "0";
-            if (environment is not null)
-                foreach (var (name, value) in environment)
-                    psi.Environment[name] = value;
-
+            if (StartInfo(workingDirectory, args, keepSshEnvironment, environment) is not { } psi)
+                return null;
             using var process = Process.Start(psi);
             if (process is null)
                 return null;
@@ -105,5 +77,85 @@ public static class GitCommand
         {
             return null;
         }
+    }
+
+    /// <summary>Runs git and hands its output to <paramref name="onLine"/> line by line, as it comes: for a command
+    /// whose output can be huge (a <c>git grep</c> of a common word), stopped (git killed) once
+    /// <paramref name="onLine"/> returns false. The exit code, or -1 when stopped early; null when git is
+    /// unavailable, could not start, or was killed after <paramref name="timeout"/>.</summary>
+    public static async Task<int?> ReadLinesAsync(
+        string workingDirectory, TimeSpan timeout, IEnumerable<string> args, Func<string, bool> onLine, CancellationToken ct = default)
+    {
+        try
+        {
+            if (StartInfo(workingDirectory, args, keepSshEnvironment: false, environment: null) is not { } psi)
+                return null;
+            using var process = Process.Start(psi);
+            if (process is null)
+                return null;
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(timeout);
+            // Drained so that git never blocks on a full stderr pipe
+            var stderr = process.StandardError.ReadToEndAsync(cts.Token);
+            try
+            {
+                while (await process.StandardOutput.ReadLineAsync(cts.Token) is { } line)
+                {
+                    if (onLine(line))
+                        continue;
+                    try { process.Kill(entireProcessTree: true); } catch { /* already gone */ }
+                    return -1;
+                }
+                await process.WaitForExitAsync(cts.Token);
+                await stderr;
+            }
+            catch (OperationCanceledException)
+            {
+                try { process.Kill(entireProcessTree: true); } catch { /* already gone */ }
+                return null;
+            }
+            return process.ExitCode;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>How git is started: resolved on the PATH, with the overrides above and the daemon's GIT_* variables
+    /// removed; null when git is not found.</summary>
+    private static ProcessStartInfo? StartInfo(
+        string workingDirectory, IEnumerable<string> args, bool keepSshEnvironment, IReadOnlyDictionary<string, string>? environment)
+    {
+        // Never a bare "git": it would be looked up in the working directory (the repository) first.
+        if (ExecutableResolver.Resolve("git") is not { } gitPath)
+            return null;
+        var psi = new ProcessStartInfo(gitPath)
+        {
+            WorkingDirectory = workingDirectory,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            // git writes UTF-8 (commit messages, branch names); .NET would decode it with the
+            // console code page on Windows.
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        foreach (var arg in SafeConfig.Concat(args))
+            psi.ArgumentList.Add(arg);
+        // The daemon's environment must not steer git either (GIT_DIR, GIT_CONFIG_PARAMETERS,
+        // GIT_CONFIG_COUNT/KEY/VALUE could point it elsewhere or undo the overrides above).
+        foreach (var name in psi.Environment.Keys
+                     .Where(k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase))
+                     .Where(k => !keepSshEnvironment || !SshVariables.Contains(k))
+                     .ToList())
+            psi.Environment.Remove(name);
+        // Never take the index lock away from the user's own git commands for a mere refresh.
+        psi.Environment["GIT_OPTIONAL_LOCKS"] = "0";
+        psi.Environment["GIT_TERMINAL_PROMPT"] = "0";
+        if (environment is not null)
+            foreach (var (name, value) in environment)
+                psi.Environment[name] = value;
+        return psi;
     }
 }

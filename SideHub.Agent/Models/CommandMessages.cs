@@ -141,6 +141,14 @@ public class IncomingMessage
     [JsonPropertyName("originalPath")]
     public string? OriginalPath { get; init; }
 
+    /// <summary><c>files.search.request</c>: files, text, definition or references (explorer, lot 3).</summary>
+    [JsonPropertyName("kind")]
+    public string? SearchKind { get; init; }
+
+    /// <summary><c>files.search.request</c>: a part of a file's path, a text, or a symbol.</summary>
+    [JsonPropertyName("query")]
+    public string? Query { get; init; }
+
     /// <summary><c>prerequisites.check</c>: programs looked up on the PATH, and files of the repository.</summary>
     [JsonPropertyName("commands")]
     public string[]? Commands { get; init; }
@@ -672,6 +680,51 @@ public class FilesReadMessage
     /// <summary>Why <see cref="Original"/> is not sent: not-in-head (a new file), no-repository, too-large, binary, sensitive, git-failed.</summary>
     [JsonPropertyName("originalError")]
     public string? OriginalError { get; init; }
+}
+
+/// <summary>One place found by <see cref="FilesSearchMessage"/>.</summary>
+public class FilesSearchResult
+{
+    [JsonPropertyName("path")]
+    public required string Path { get; init; }
+
+    /// <summary>From 1; none for a file found by « Aller au fichier ».</summary>
+    [JsonPropertyName("line")]
+    public int? Line { get; init; }
+
+    /// <summary>From 1, in characters, where the match starts.</summary>
+    [JsonPropertyName("column")]
+    public int? Column { get; init; }
+
+    /// <summary>The line, trimmed, cut around the match, secrets masked.</summary>
+    [JsonPropertyName("preview")]
+    public string? Preview { get; init; }
+}
+
+/// <summary>
+/// Answer to <c>files.search.request</c>: the files, lines, definitions or references found in the place's repository
+/// (code explorer, lot 3), 200 at most; or why the search could not run (<c>error</c>: no-place, no-repository,
+/// invalid-query, git-failed).
+/// </summary>
+public class FilesSearchMessage
+{
+    [JsonPropertyName("type")]
+    public string Type => "files.search";
+
+    [JsonPropertyName("requestId")]
+    public required string RequestId { get; init; }
+
+    [JsonPropertyName("place")]
+    public FilesPlace? Place { get; init; }
+
+    [JsonPropertyName("results")]
+    public IReadOnlyList<FilesSearchResult>? Results { get; init; }
+
+    [JsonPropertyName("truncated")]
+    public bool Truncated { get; init; }
+
+    [JsonPropertyName("error")]
+    public string? Error { get; init; }
 }
 
 /// <summary>One changed file of <see cref="FilesChangesMessage"/>.</summary>
