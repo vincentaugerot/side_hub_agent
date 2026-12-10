@@ -84,7 +84,8 @@ public sealed class GitStatus
             _changedFolders.Add(trimmed[..slash]);
     }
 
-    private static string Meaning(string code)
+    /// <summary>What a porcelain code (<c>XY</c>) means for the explorer, ignored aside.</summary>
+    internal static string Meaning(string code)
     {
         if (code == "??")
             return Untracked;

@@ -1969,6 +1969,9 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
                 case "files.read.request":
                     RunInBackground("files.read.request", () => HandleFilesReadRequestAsync(message, ct));
                     break;
+                case "files.changes.request":
+                    RunInBackground("files.changes.request", () => HandleFilesChangesRequestAsync(message, ct));
+                    break;
                 case "prerequisites.check":
                     RunInBackground("prerequisites.check", () => HandlePrerequisitesCheckAsync(message, ct));
                     break;
@@ -3302,8 +3305,28 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
             await SendAsync(new FilesReadMessage { RequestId = message.RequestId, Path = path, Error = FileExplorer.NoPlace }, ct);
             return;
         }
-        var file = await Task.Run(() => FileExplorer.Read(place.Directory, path, message.Reveal == true, FilesMask()), ct);
-        Log($"File '{path}' in {place.Directory}: " + (file.Error ?? $"{file.Size} bytes sent{(message.Reveal == true ? " (asked to reveal)" : "")}"));
+        var mask = FilesMask();
+        var reveal = message.Reveal == true;
+        var file = await Task.Run(() => FileExplorer.Read(place.Directory, path, reveal, mask), ct);
+        // The last commit's version for a diff: also for a deleted file, never for one that may hold secrets unasked
+        OriginalContent? original = null;
+        if (message.Original == true && (file.Error is null || file.Error == FileExplorer.NotFound))
+        {
+            var originalPath = message.OriginalPath is { Length: > 0 } from ? from : path;
+            if (!place.Repository)
+                original = new(null, FileChanges.NoRepository);
+            else if (!reveal && FileExplorer.IsSensitive(System.IO.Path.GetFileName(originalPath.Replace('\\', '/').TrimEnd('/'))))
+            {
+                if (file.Error is null)
+                    original = new(null, FileExplorer.Sensitive);
+                else
+                    file = file with { Error = FileExplorer.Sensitive };
+            }
+            else
+                original = await FileChanges.ReadOriginalAsync(place.Directory, originalPath, mask, ct);
+        }
+        Log($"File '{path}' in {place.Directory}: " + (file.Error ?? $"{file.Size} bytes sent{(reveal ? " (asked to reveal)" : "")}")
+            + (original is null ? "" : $", last commit's version: {original.Error ?? "sent"}"));
         await SendAsync(new FilesReadMessage
         {
             RequestId = message.RequestId,
@@ -3314,6 +3337,37 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
             Size = file.Size,
             ModifiedAt = file.ModifiedAt,
             Error = file.Error,
+            Original = original?.Content,
+            OriginalError = original?.Error,
+        }, ct);
+    }
+
+    /// <summary>
+    /// The files of the place's repository that differ from its last commit, for the « Changements » view of the code
+    /// explorer (lot 2): read when the person opens the view, and again when a turn of a CLI ends.
+    /// </summary>
+    private async Task HandleFilesChangesRequestAsync(IncomingMessage message, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(message.RequestId))
+        {
+            Log("files.changes.request ignored: requestId is required");
+            return;
+        }
+        if (await FilesPlaceAsync(message.PtySessionId, ct) is not { } place)
+        {
+            Log($"Changes not listed: PTY {message.PtySessionId} is gone");
+            await SendAsync(new FilesChangesMessage { RequestId = message.RequestId, Error = FileExplorer.NoPlace }, ct);
+            return;
+        }
+        var listing = place.Repository ? await FileChanges.ListAsync(place.Directory, ct) : new ChangesListing(null, false, FileChanges.NoRepository);
+        Log($"Changes in {place.Directory}: " + (listing.Error ?? $"{listing.Changes!.Count} files{(listing.Truncated ? " (truncated)" : "")}"));
+        await SendAsync(new FilesChangesMessage
+        {
+            RequestId = message.RequestId,
+            Place = PlaceOf(place),
+            Changes = listing.Changes?.Select(c => new FilesChange { Path = c.Path, Git = c.Git, OriginalPath = c.OriginalPath }).ToList(),
+            Truncated = listing.Truncated,
+            Error = listing.Error,
         }, ct);
     }
 

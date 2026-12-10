@@ -133,6 +133,14 @@ public class IncomingMessage
     [JsonPropertyName("reveal")]
     public bool? Reveal { get; init; }
 
+    /// <summary><c>files.read.request</c>: also send the file as the last commit holds it, for its diff (explorer, lot 2).</summary>
+    [JsonPropertyName("original")]
+    public bool? Original { get; init; }
+
+    /// <summary><c>files.read.request</c> with <c>original</c>: where a renamed file was in the last commit.</summary>
+    [JsonPropertyName("originalPath")]
+    public string? OriginalPath { get; init; }
+
     /// <summary><c>prerequisites.check</c>: programs looked up on the PATH, and files of the repository.</summary>
     [JsonPropertyName("commands")]
     public string[]? Commands { get; init; }
@@ -653,6 +661,55 @@ public class FilesReadMessage
 
     [JsonPropertyName("modifiedAt")]
     public DateTime? ModifiedAt { get; init; }
+
+    [JsonPropertyName("error")]
+    public string? Error { get; init; }
+
+    /// <summary>Asked with <c>original</c>: the file as the last commit holds it (secrets masked), for its diff.</summary>
+    [JsonPropertyName("original")]
+    public string? Original { get; init; }
+
+    /// <summary>Why <see cref="Original"/> is not sent: not-in-head (a new file), no-repository, too-large, binary, sensitive, git-failed.</summary>
+    [JsonPropertyName("originalError")]
+    public string? OriginalError { get; init; }
+}
+
+/// <summary>One changed file of <see cref="FilesChangesMessage"/>.</summary>
+public class FilesChange
+{
+    [JsonPropertyName("path")]
+    public required string Path { get; init; }
+
+    /// <summary>modified, added, deleted, renamed, untracked, conflict.</summary>
+    [JsonPropertyName("git")]
+    public required string Git { get; init; }
+
+    /// <summary>For a rename or a copy, where it came from.</summary>
+    [JsonPropertyName("originalPath")]
+    public string? OriginalPath { get; init; }
+}
+
+/// <summary>
+/// Answer to <c>files.changes.request</c>: the files of the place's repository that differ from its last commit, for
+/// the « Changements » view of the code explorer (lot 2); or why they could not be listed (<c>error</c>:
+/// no-place, no-repository, git-failed).
+/// </summary>
+public class FilesChangesMessage
+{
+    [JsonPropertyName("type")]
+    public string Type => "files.changes";
+
+    [JsonPropertyName("requestId")]
+    public required string RequestId { get; init; }
+
+    [JsonPropertyName("place")]
+    public FilesPlace? Place { get; init; }
+
+    [JsonPropertyName("changes")]
+    public IReadOnlyList<FilesChange>? Changes { get; init; }
+
+    [JsonPropertyName("truncated")]
+    public bool Truncated { get; init; }
 
     [JsonPropertyName("error")]
     public string? Error { get; init; }

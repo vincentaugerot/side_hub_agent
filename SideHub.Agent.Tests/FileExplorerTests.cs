@@ -247,4 +247,83 @@ public sealed class FileExplorerTests : IDisposable
         var inside = await List("node_modules/left-pad");
         Assert.True(inside.Single().Ignored);
     }
+
+    [Fact]
+    public void The_changes_come_one_file_at_a_time_with_where_a_rename_came_from_and_never_an_ignored_file()
+    {
+        var output = string.Join('\0', " M src/app.ts", "R  src/new.ts", "src/old.ts", "?? draft/a.md", "!! node_modules/", "?? empty/", "UU conflict.txt", " D gone.ts", "A  added.ts", "");
+
+        var listing = FileChanges.Parse(output);
+
+        Assert.Null(listing.Error);
+        Assert.False(listing.Truncated);
+        Assert.Equal(
+            [
+                new FileChange("added.ts", GitStatus.Added, null),
+                new FileChange("conflict.txt", GitStatus.Conflict, null),
+                new FileChange("draft/a.md", GitStatus.Untracked, null),
+                new FileChange("gone.ts", GitStatus.Deleted, null),
+                new FileChange("src/app.ts", GitStatus.Modified, null),
+                new FileChange("src/new.ts", GitStatus.Renamed, "src/old.ts"),
+            ],
+            listing.Changes);
+    }
+
+    [Fact]
+    public void A_long_list_of_changes_is_cut()
+    {
+        var output = string.Concat(Enumerable.Range(0, FileChanges.MaxChanges + 1).Select(i => $"?? f{i:D5}\0"));
+
+        var listing = FileChanges.Parse(output);
+
+        Assert.True(listing.Truncated);
+        Assert.Equal(FileChanges.MaxChanges, listing.Changes!.Count);
+    }
+
+    [Fact]
+    public async Task A_repository_lists_its_changed_files_and_gives_the_last_commit_s_version_masked()
+    {
+        if (!GitAvailable)
+            return;
+        Git("init", "-q", "-b", "main");
+        Write(".gitignore", "*.log\n");
+        Write("src/app.ts", "const token = 'tok-123';\n");
+        Write("src/old.ts", "old");
+        Write("gone.ts", "bye");
+        Write("bin.dat", "a\0b");
+        Git("add", ".");
+        Git("commit", "-q", "-m", "initial");
+        Write("src/app.ts", "const token = 'tok-123'; // changed\n");
+        Git("mv", "src/old.ts", "src/new.ts");
+        File.Delete(Path.Combine(_root, "gone.ts"));
+        Write("draft/notes.md", "n");
+        Write("debug.log", "log");
+
+        var listing = await FileChanges.ListAsync(_root, CancellationToken.None);
+
+        Assert.Null(listing.Error);
+        Assert.Equal(["draft/notes.md", "gone.ts", "src/app.ts", "src/new.ts"], listing.Changes!.Select(c => c.Path));
+        Assert.Equal("src/old.ts", listing.Changes!.Single(c => c.Path == "src/new.ts").OriginalPath);
+
+        var original = await FileChanges.ReadOriginalAsync(_root, "src/app.ts", text => text.Replace("tok-123", "***"), CancellationToken.None);
+        Assert.Equal(new OriginalContent("const token = '***';\n", null), original);
+        Assert.Equal("bye", (await FileChanges.ReadOriginalAsync(_root, "gone.ts", null, CancellationToken.None)).Content);
+        Assert.Equal("old", (await FileChanges.ReadOriginalAsync(_root, "src/old.ts", null, CancellationToken.None)).Content);
+        Assert.Equal(FileChanges.NotInHead, (await FileChanges.ReadOriginalAsync(_root, "draft/notes.md", null, CancellationToken.None)).Error);
+        Assert.Equal(FileExplorer.Binary, (await FileChanges.ReadOriginalAsync(_root, "bin.dat", null, CancellationToken.None)).Error);
+        Assert.Equal(FileExplorer.InvalidPath, (await FileChanges.ReadOriginalAsync(_root, ".git/config", null, CancellationToken.None)).Error);
+        Assert.Equal(FileExplorer.InvalidPath, (await FileChanges.ReadOriginalAsync(_root, "../x", null, CancellationToken.None)).Error);
+    }
+
+    [Fact]
+    public async Task A_repository_without_a_commit_has_no_last_version()
+    {
+        if (!GitAvailable)
+            return;
+        Git("init", "-q", "-b", "main");
+        Write("a.ts", "a");
+
+        Assert.Equal(FileChanges.NotInHead, (await FileChanges.ReadOriginalAsync(_root, "a.ts", null, CancellationToken.None)).Error);
+        Assert.Equal(["a.ts"], (await FileChanges.ListAsync(_root, CancellationToken.None)).Changes!.Select(c => c.Path));
+    }
 }
