@@ -1,5 +1,6 @@
 using SideHub.Agent.Conversation;
 using SideHub.Agent.Files;
+using SideHub.Agent.Lsp;
 using System.Collections.Concurrent;
 using System.IO.Pipes;
 using System.Net.WebSockets;
@@ -113,6 +114,8 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
     private readonly ConcurrentDictionary<string, TestRun> _testRuns = new();
     // The application a local test execution plays, started on this machine and kept from one of its runs to the next.
     private readonly TestAppHost _testApp;
+    /// <summary>The language servers of the code explorer (lot 4), started on demand, stopped after 15 min idle.</summary>
+    private readonly LspManager _lsp;
     // Where peer review runs read the end of the reviewed round, one disposable worktree per run.
     private readonly PeerReviewCheckout _peerReviews;
     // Where the tasks of the queue run (doc 71), out of the folder the user works in.
@@ -236,6 +239,12 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
         _testApp = new TestAppHost(workingDirectory,
             () => _queueWorktree.Exists ? (_queueWorktree.Path, true) : (workingDirectory, false),
             Path.Combine(runDir, "tests"), HasLiveTestTerminal, Log);
+        _lsp = new LspManager(
+            async (pty, ct) => (await FilesPlaceAsync(pty, ct))?.Directory,
+            LspManager.ProcessStarter(FilesMask, Log),
+            (session, json) => TrySendAsync(new LspMessage { LspSessionId = session, Data = json }, CancellationToken.None),
+            (session, reason) => TrySendAsync(new LspClosedMessage { LspSessionId = session, Reason = reason }, CancellationToken.None),
+            Log);
         _defaultBranchTip = new DefaultBranchTipReporter(workingDirectory, ReadDefaultBranchAsync, TrySendAsync, Log);
         // Where each terminal works (branch, worktree), read in the folder it was started in
         _gitPlaces = new PtyGitPlaces(() => _ptyCwd.Where(entry => _ptySessions.ContainsKey(entry.Key)), TrySendAsync, Log);
@@ -1607,6 +1616,8 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
             {
                 StopHeartbeat();
                 StopPtyReaper();
+                // The pages' sessions went with the connection: they open theirs again, the servers stay
+                _lsp.CloseAll();
                 _outgoing.Stop();
                 _defaultBranchTip.Stop();
                 _gitPlaces.Stop();
@@ -1974,6 +1985,20 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
                     break;
                 case "files.search.request":
                     RunInBackground("files.search.request", () => HandleFilesSearchRequestAsync(message, ct));
+                    break;
+                // A page of the explorer talks to a language server (lot 4). Inline, to keep each session's order: the
+                // manager queues the messages and starts the server off the loop.
+                case "lsp.open":
+                    if (message.LspSessionId is { Length: > 0 and <= 64 } openedLsp)
+                        _lsp.Open(openedLsp, message.Server, message.PtySessionId);
+                    break;
+                case "lsp.message":
+                    if (message.LspSessionId is { Length: > 0 } lspSession && message.Data is { } lspData)
+                        _lsp.Message(lspSession, lspData);
+                    break;
+                case "lsp.close":
+                    if (message.LspSessionId is { Length: > 0 } closedLsp)
+                        _lsp.Close(closedLsp);
                     break;
                 case "prerequisites.check":
                     RunInBackground("prerequisites.check", () => HandlePrerequisitesCheckAsync(message, ct));
@@ -3695,6 +3720,7 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
         _rebootCheckTimer = null;
         // The application of a local test execution does not outlive the agent that started it.
         await _testApp.DisposeAsync();
+        await _lsp.DisposeAsync();
 
         // Dispose multi-PTY sessions
         foreach (var (sid, session) in _ptySessions)

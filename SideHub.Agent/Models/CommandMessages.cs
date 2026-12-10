@@ -159,6 +159,14 @@ public class IncomingMessage
     [JsonPropertyName("data")]
     public string? Data { get; init; }
 
+    /// <summary><c>lsp.open</c>, <c>lsp.message</c>, <c>lsp.close</c>: the session of a page with a language server (explorer, lot 4).</summary>
+    [JsonPropertyName("lspSessionId")]
+    public string? LspSessionId { get; init; }
+
+    /// <summary><c>lsp.open</c>: which language server (<c>LspCatalog</c>).</summary>
+    [JsonPropertyName("server")]
+    public string? Server { get; init; }
+
     [JsonPropertyName("ptyPaste")]
     public string? PtyPaste { get; init; }
 
@@ -725,6 +733,32 @@ public class FilesSearchMessage
 
     [JsonPropertyName("error")]
     public string? Error { get; init; }
+}
+
+/// <summary>A message of a language server for a page of SideHub (explorer, lot 4): JSON-RPC text, relayed as it is.</summary>
+public class LspMessage
+{
+    [JsonPropertyName("type")]
+    public string Type => "lsp.message";
+
+    [JsonPropertyName("lspSessionId")]
+    public required string LspSessionId { get; init; }
+
+    [JsonPropertyName("data")]
+    public required string Data { get; init; }
+}
+
+/// <summary>A session with a language server is over on the agent's side, and why (<c>LspCloseReasons</c>).</summary>
+public class LspClosedMessage
+{
+    [JsonPropertyName("type")]
+    public string Type => "lsp.closed";
+
+    [JsonPropertyName("lspSessionId")]
+    public required string LspSessionId { get; init; }
+
+    [JsonPropertyName("reason")]
+    public required string Reason { get; init; }
 }
 
 /// <summary>One changed file of <see cref="FilesChangesMessage"/>.</summary>
