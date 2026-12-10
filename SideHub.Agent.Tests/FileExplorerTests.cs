@@ -22,9 +22,11 @@ public sealed class FileExplorerTests : IDisposable
         File.WriteAllText(path, content);
     }
 
-    private void Git(params string[] args)
+    private void Git(params string[] args) => GitIn("", args);
+
+    private void GitIn(string folder, params string[] args)
     {
-        var psi = new ProcessStartInfo("git") { WorkingDirectory = _root, RedirectStandardOutput = true, RedirectStandardError = true };
+        var psi = new ProcessStartInfo("git") { WorkingDirectory = Path.Combine(_root, folder), RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var arg in args)
             psi.ArgumentList.Add(arg);
         psi.Environment["GIT_AUTHOR_NAME"] = psi.Environment["GIT_COMMITTER_NAME"] = "test";
@@ -259,14 +261,36 @@ public sealed class FileExplorerTests : IDisposable
         Assert.False(listing.Truncated);
         Assert.Equal(
             [
-                new FileChange("added.ts", GitStatus.Added, null),
-                new FileChange("conflict.txt", GitStatus.Conflict, null),
-                new FileChange("draft/a.md", GitStatus.Untracked, null),
-                new FileChange("gone.ts", GitStatus.Deleted, null),
-                new FileChange("src/app.ts", GitStatus.Modified, null),
-                new FileChange("src/new.ts", GitStatus.Renamed, "src/old.ts"),
+                new FileChange("added.ts", GitStatus.Added, null) { Staged = true },
+                new FileChange("conflict.txt", GitStatus.Conflict, null) { Staged = true, Unstaged = true },
+                new FileChange("draft/a.md", GitStatus.Untracked, null) { Unstaged = true },
+                new FileChange("gone.ts", GitStatus.Deleted, null) { Unstaged = true },
+                new FileChange("src/app.ts", GitStatus.Modified, null) { Unstaged = true },
+                new FileChange("src/new.ts", GitStatus.Renamed, "src/old.ts") { Staged = true },
             ],
             listing.Changes);
+    }
+
+    [Fact]
+    public void A_file_changed_in_the_index_and_on_the_disk_is_both_staged_and_unstaged()
+    {
+        var change = FileChanges.Parse("MM src/app.ts\0").Changes!.Single();
+
+        Assert.True(change.Staged);
+        Assert.True(change.Unstaged);
+    }
+
+    [Fact]
+    public void The_lines_of_each_file_come_from_numstat_a_rename_by_its_new_path_a_binary_without_numbers()
+    {
+        var output = string.Join('\0', "3\t1\tsrc/app.ts", "0\t0\t", "src/old.ts", "src/new.ts", "-\t-\tlogo.png", "");
+
+        var lines = FileChanges.ParseNumstat(output);
+
+        Assert.Equal((3, 1), lines["src/app.ts"]);
+        Assert.Equal((0, 0), lines["src/new.ts"]);
+        Assert.Equal((null, null), lines["logo.png"]);
+        Assert.False(lines.ContainsKey("src/old.ts"));
     }
 
     [Fact]
@@ -313,6 +337,72 @@ public sealed class FileExplorerTests : IDisposable
         Assert.Equal(FileExplorer.Binary, (await FileChanges.ReadOriginalAsync(_root, "bin.dat", null, CancellationToken.None)).Error);
         Assert.Equal(FileExplorer.InvalidPath, (await FileChanges.ReadOriginalAsync(_root, ".git/config", null, CancellationToken.None)).Error);
         Assert.Equal(FileExplorer.InvalidPath, (await FileChanges.ReadOriginalAsync(_root, "../x", null, CancellationToken.None)).Error);
+    }
+
+    [Fact]
+    public async Task The_changes_carry_their_lines_their_time_and_a_fingerprint_that_moves_with_an_edit()
+    {
+        if (!GitAvailable)
+            return;
+        Git("init", "-q", "-b", "main");
+        Write("src/app.ts", "a\nb\nc\n");
+        Write("gone.ts", "bye\n");
+        Git("add", ".");
+        Git("commit", "-q", "-m", "initial");
+        Write("src/app.ts", "a\nB\nc\nd\n");
+        Write("draft/notes.md", "one\ntwo");
+        Git("rm", "-q", "gone.ts");
+
+        var first = await FileChanges.ListAsync(_root, CancellationToken.None);
+
+        Assert.NotNull(first.Fingerprint);
+        var app = first.Changes!.Single(c => c.Path == "src/app.ts");
+        Assert.Equal((2, 1), (app.Added, app.Removed));
+        Assert.NotNull(app.ModifiedAt);
+        Assert.Equal(2, first.Changes!.Single(c => c.Path == "draft/notes.md").Added);
+        var gone = first.Changes!.Single(c => c.Path == "gone.ts");
+        Assert.True(gone.Staged);
+        Assert.Null(gone.ModifiedAt);
+
+        // Nothing moved: no list, the page keeps its own
+        var again = await FileChanges.ListAsync(_root, CancellationToken.None, first.Fingerprint);
+        Assert.True(again.Unchanged);
+        Assert.Null(again.Changes);
+        Assert.Equal(first.Fingerprint, again.Fingerprint);
+
+        // Another edit of a file already listed: git status says the same, the fingerprint does not
+        Write("src/app.ts", "a\nB\nc\nd\ne\n");
+        File.SetLastWriteTimeUtc(Path.Combine(_root, "src/app.ts"), DateTime.UtcNow.AddSeconds(5));
+        var moved = await FileChanges.ListAsync(_root, CancellationToken.None, first.Fingerprint);
+        Assert.False(moved.Unchanged);
+        Assert.NotEqual(first.Fingerprint, moved.Fingerprint);
+        Assert.Equal(3, moved.Changes!.Single(c => c.Path == "src/app.ts").Added);
+    }
+
+    [Fact]
+    public async Task A_folder_above_repositories_lists_their_changes_together_from_its_own_root()
+    {
+        if (!GitAvailable)
+            return;
+        foreach (var name in new[] { "api", "web" })
+        {
+            Directory.CreateDirectory(Path.Combine(_root, name));
+            GitIn(name, "init", "-q", "-b", "main");
+            Write($"{name}/main.ts", "v1\n");
+            GitIn(name, "add", ".");
+            GitIn(name, "commit", "-q", "-m", "initial");
+            Write($"{name}/main.ts", "v2\n");
+        }
+        Write("notes/todo.md", "not a repository");
+
+        var listing = await FileChanges.ListBelowAsync(_root, CancellationToken.None);
+
+        Assert.Null(listing.Error);
+        Assert.Equal(["api", "web"], listing.Repositories);
+        Assert.Equal(["api/main.ts", "web/main.ts"], listing.Changes!.Select(c => c.Path));
+        Assert.Equal("v1\n", (await FileChanges.ReadOriginalBelowAsync(_root, "web/main.ts", null, CancellationToken.None)).Content);
+        Assert.Equal(FileChanges.NoRepository, (await FileChanges.ReadOriginalBelowAsync(_root, "notes/todo.md", null, CancellationToken.None)).Error);
+        Assert.Equal(FileChanges.NoRepository, (await FileChanges.ListBelowAsync(Path.Combine(_root, "notes"), CancellationToken.None)).Error);
     }
 
     [Fact]

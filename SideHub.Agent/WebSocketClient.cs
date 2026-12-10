@@ -3341,15 +3341,16 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
         if (message.Original == true && (file.Error is null || file.Error == FileExplorer.NotFound))
         {
             var originalPath = message.OriginalPath is { Length: > 0 } from ? from : path;
-            if (!place.Repository)
-                original = new(null, FileChanges.NoRepository);
-            else if (!reveal && FileExplorer.IsSensitive(System.IO.Path.GetFileName(originalPath.Replace('\\', '/').TrimEnd('/'))))
+            if (!reveal && FileExplorer.IsSensitive(System.IO.Path.GetFileName(originalPath.Replace('\\', '/').TrimEnd('/'))))
             {
                 if (file.Error is null)
                     original = new(null, FileExplorer.Sensitive);
                 else
                     file = file with { Error = FileExplorer.Sensitive };
             }
+            // A place outside a repository: the repository one level below that holds the file (« Changements » lists them)
+            else if (!place.Repository)
+                original = await FileChanges.ReadOriginalBelowAsync(place.Directory, originalPath, mask, ct);
             else
                 original = await FileChanges.ReadOriginalAsync(place.Directory, originalPath, mask, ct);
         }
@@ -3420,14 +3421,27 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
             await SendAsync(new FilesChangesMessage { RequestId = message.RequestId, Error = FileExplorer.NoPlace }, ct);
             return;
         }
-        var listing = place.Repository ? await FileChanges.ListAsync(place.Directory, ct) : new ChangesListing(null, false, FileChanges.NoRepository);
-        Log($"Changes in {place.Directory}: " + (listing.Error ?? $"{listing.Changes!.Count} files{(listing.Truncated ? " (truncated)" : "")}"));
+        // A place outside a repository (the agent's folder above its repositories): those one level below it, together
+        var listing = place.Repository
+            ? await FileChanges.ListAsync(place.Directory, ct, message.Since)
+            : await FileChanges.ListBelowAsync(place.Directory, ct, message.Since);
+        // Polled every few seconds while a CLI works: an unchanged list is not logged
+        if (!listing.Unchanged)
+            Log($"Changes in {place.Directory}: " + (listing.Error ?? $"{listing.Changes!.Count} files{(listing.Truncated ? " (truncated)" : "")}"
+                + (listing.Repositories is { } below ? $" in {below.Count} repositories below" : "")));
         await SendAsync(new FilesChangesMessage
         {
             RequestId = message.RequestId,
             Place = PlaceOf(place),
-            Changes = listing.Changes?.Select(c => new FilesChange { Path = c.Path, Git = c.Git, OriginalPath = c.OriginalPath }).ToList(),
+            Changes = listing.Changes?.Select(c => new FilesChange
+            {
+                Path = c.Path, Git = c.Git, OriginalPath = c.OriginalPath, Staged = c.Staged, Unstaged = c.Unstaged,
+                Added = c.Added, Removed = c.Removed, ModifiedAt = c.ModifiedAt,
+            }).ToList(),
             Truncated = listing.Truncated,
+            Fingerprint = listing.Fingerprint,
+            Unchanged = listing.Unchanged,
+            Repositories = listing.Repositories,
             Error = listing.Error,
         }, ct);
     }

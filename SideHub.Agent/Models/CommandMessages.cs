@@ -141,6 +141,11 @@ public class IncomingMessage
     [JsonPropertyName("originalPath")]
     public string? OriginalPath { get; init; }
 
+    /// <summary><c>files.changes.request</c>: the fingerprint of the list the page shows; the same one is answered
+    /// <c>unchanged</c>, without the list (the « Changements » view polls it while a CLI works).</summary>
+    [JsonPropertyName("since")]
+    public string? Since { get; init; }
+
     /// <summary><c>files.search.request</c>: files, text, definition or references (explorer, lot 3).</summary>
     [JsonPropertyName("kind")]
     public string? SearchKind { get; init; }
@@ -774,6 +779,25 @@ public class FilesChange
     /// <summary>For a rename or a copy, where it came from.</summary>
     [JsonPropertyName("originalPath")]
     public string? OriginalPath { get; init; }
+
+    /// <summary>The index differs from the last commit.</summary>
+    [JsonPropertyName("staged")]
+    public bool Staged { get; init; }
+
+    /// <summary>The disk differs from the index, or the file is not tracked.</summary>
+    [JsonPropertyName("unstaged")]
+    public bool Unstaged { get; init; }
+
+    /// <summary>Lines added since the last commit; null for a binary file or when unknown.</summary>
+    [JsonPropertyName("added")]
+    public int? Added { get; init; }
+
+    [JsonPropertyName("removed")]
+    public int? Removed { get; init; }
+
+    /// <summary>When the file last changed on the disk; null for a deleted file.</summary>
+    [JsonPropertyName("modifiedAt")]
+    public DateTime? ModifiedAt { get; init; }
 }
 
 /// <summary>
@@ -794,6 +818,18 @@ public class FilesChangesMessage
 
     [JsonPropertyName("changes")]
     public IReadOnlyList<FilesChange>? Changes { get; init; }
+
+    /// <summary>Changes whenever the list would; sent back as <c>since</c> by the next request.</summary>
+    [JsonPropertyName("fingerprint")]
+    public string? Fingerprint { get; init; }
+
+    /// <summary>The fingerprint is the request's <c>since</c>: no list is sent, the page keeps its own.</summary>
+    [JsonPropertyName("unchanged")]
+    public bool Unchanged { get; init; }
+
+    /// <summary>The agent's folder is not a repository: the repositories one level below it, listed together.</summary>
+    [JsonPropertyName("repositories")]
+    public IReadOnlyList<string>? Repositories { get; init; }
 
     [JsonPropertyName("truncated")]
     public bool Truncated { get; init; }
