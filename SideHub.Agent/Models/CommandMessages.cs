@@ -129,6 +129,10 @@ public class IncomingMessage
     [JsonPropertyName("path")]
     public string? Path { get; init; }
 
+    /// <summary><c>files.read.request</c>: the person asked to see a file that may hold secrets (side_hub explorer design).</summary>
+    [JsonPropertyName("reveal")]
+    public bool? Reveal { get; init; }
+
     /// <summary><c>prerequisites.check</c>: programs looked up on the PATH, and files of the repository.</summary>
     [JsonPropertyName("commands")]
     public string[]? Commands { get; init; }
@@ -546,6 +550,109 @@ public class TestScriptMessage
 
     [JsonPropertyName("head")]
     public string? Head { get; init; }
+
+    [JsonPropertyName("error")]
+    public string? Error { get; init; }
+}
+
+/// <summary>Where the explorer reads (side_hub docs/plans/2026-12-10-explorateur-de-code-design.md), as <c>pty.git-place</c> says it.</summary>
+public class FilesPlace
+{
+    [JsonPropertyName("directory")]
+    public required string Directory { get; init; }
+
+    [JsonPropertyName("repository")]
+    public bool Repository { get; init; }
+
+    [JsonPropertyName("branch")]
+    public string? Branch { get; init; }
+
+    [JsonPropertyName("head")]
+    public string? Head { get; init; }
+
+    [JsonPropertyName("worktree")]
+    public bool Worktree { get; init; }
+}
+
+/// <summary>One entry of <see cref="FilesListMessage"/>.</summary>
+public class FilesEntry
+{
+    [JsonPropertyName("name")]
+    public required string Name { get; init; }
+
+    /// <summary>file, folder or link (listed, never followed).</summary>
+    [JsonPropertyName("kind")]
+    public required string Kind { get; init; }
+
+    [JsonPropertyName("size")]
+    public long? Size { get; init; }
+
+    /// <summary>modified, added, deleted, renamed, untracked, conflict; for a folder, modified when it holds a change.</summary>
+    [JsonPropertyName("git")]
+    public string? Git { get; init; }
+
+    [JsonPropertyName("ignored")]
+    public bool Ignored { get; init; }
+}
+
+/// <summary>
+/// Answer to <c>files.list.request</c>: the entries of one folder below the place (a terminal's repository, or the
+/// agent's folder), for the code explorer of the Agents page; or why it could not be listed (<c>error</c>).
+/// </summary>
+public class FilesListMessage
+{
+    [JsonPropertyName("type")]
+    public string Type => "files.list";
+
+    [JsonPropertyName("requestId")]
+    public required string RequestId { get; init; }
+
+    [JsonPropertyName("path")]
+    public required string Path { get; init; }
+
+    [JsonPropertyName("place")]
+    public FilesPlace? Place { get; init; }
+
+    [JsonPropertyName("entries")]
+    public IReadOnlyList<FilesEntry>? Entries { get; init; }
+
+    [JsonPropertyName("truncated")]
+    public bool Truncated { get; init; }
+
+    [JsonPropertyName("error")]
+    public string? Error { get; init; }
+}
+
+/// <summary>
+/// Answer to <c>files.read.request</c>: a file below the place, as text (secrets of the workspace masked) or an image
+/// as base64; or why its content is not sent (<c>error</c>: too-large, binary, sensitive...), with its size and time.
+/// </summary>
+public class FilesReadMessage
+{
+    [JsonPropertyName("type")]
+    public string Type => "files.read";
+
+    [JsonPropertyName("requestId")]
+    public required string RequestId { get; init; }
+
+    [JsonPropertyName("path")]
+    public required string Path { get; init; }
+
+    [JsonPropertyName("content")]
+    public string? Content { get; init; }
+
+    /// <summary>text, or base64 for an image (<see cref="MimeType"/>).</summary>
+    [JsonPropertyName("encoding")]
+    public string? Encoding { get; init; }
+
+    [JsonPropertyName("mimeType")]
+    public string? MimeType { get; init; }
+
+    [JsonPropertyName("size")]
+    public long? Size { get; init; }
+
+    [JsonPropertyName("modifiedAt")]
+    public DateTime? ModifiedAt { get; init; }
 
     [JsonPropertyName("error")]
     public string? Error { get; init; }

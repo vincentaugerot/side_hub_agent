@@ -1,4 +1,5 @@
 using SideHub.Agent.Conversation;
+using SideHub.Agent.Files;
 using System.Collections.Concurrent;
 using System.IO.Pipes;
 using System.Net.WebSockets;
@@ -1962,6 +1963,12 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
                 case "test.script.request":
                     RunInBackground("test.script.request", () => HandleTestScriptRequestAsync(message, ct));
                     break;
+                case "files.list.request":
+                    RunInBackground("files.list.request", () => HandleFilesListRequestAsync(message, ct));
+                    break;
+                case "files.read.request":
+                    RunInBackground("files.read.request", () => HandleFilesReadRequestAsync(message, ct));
+                    break;
                 case "prerequisites.check":
                     RunInBackground("prerequisites.check", () => HandlePrerequisitesCheckAsync(message, ct));
                     break;
@@ -3209,6 +3216,105 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
         var (branch, head) = text.Content is null ? (null, null) : await TestAppHost.ReadHeadAsync(_workingDirectory, ct);
         Log($"Test script {file}: " + (text.Error ?? $"{text.Content!.Length} chars sent"));
         await SendAsync(new TestScriptMessage { RequestId = message.RequestId, File = file, Content = text.Content, Branch = branch, Head = head, Error = text.Error }, ct);
+    }
+
+    /// <summary>
+    /// Where the code explorer reads (side_hub docs/plans/2026-12-10-explorateur-de-code-design.md): the repository of
+    /// the terminal named (the worktree of a task when it works there), or the agent's folder; null when that terminal
+    /// is gone. Read as <c>pty.git-place</c> reads it, so the panel shows the branch the header shows.
+    /// </summary>
+    private async Task<PtyGitPlaces.Place?> FilesPlaceAsync(string? ptySessionId, CancellationToken ct)
+    {
+        var directory = _workingDirectory;
+        if (ptySessionId is { Length: > 0 } pty)
+        {
+            if (!_ptySessions.ContainsKey(pty) || !_ptyCwd.TryGetValue(pty, out var cwd))
+                return null;
+            directory = cwd;
+        }
+        if (!Directory.Exists(directory))
+            return null;
+        return await PtyGitPlaces.ReadAsync(directory, ct) ?? new PtyGitPlaces.Place(directory, false, null, null, false);
+    }
+
+    /// <summary>The secrets the backend gave this agent's live terminals, masked in every file the explorer reads.</summary>
+    private Func<string, string>? FilesMask()
+    {
+        var maskers = _ptySecrets
+            .Where(entry => _ptySessions.ContainsKey(entry.Key))
+            .Select(entry => SecretMasker.For(entry.Value.Env, entry.Value.Keys))
+            .OfType<SecretMasker>()
+            .ToList();
+        return maskers.Count == 0 ? null : text => maskers.Aggregate(text, (masked, masker) => masker.Process(masked) + masker.Flush());
+    }
+
+    private static FilesPlace PlaceOf(PtyGitPlaces.Place place) => new()
+    {
+        Directory = place.Directory,
+        Repository = place.Repository,
+        Branch = place.Branch,
+        Head = place.Head,
+        Worktree = place.Worktree,
+    };
+
+    /// <summary>One folder of the code explorer, with what git says of its entries. Read when the person opens it.</summary>
+    private async Task HandleFilesListRequestAsync(IncomingMessage message, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(message.RequestId))
+        {
+            Log("files.list.request ignored: requestId is required");
+            return;
+        }
+        var path = message.Path ?? string.Empty;
+        if (await FilesPlaceAsync(message.PtySessionId, ct) is not { } place)
+        {
+            Log($"Folder '{path}' not listed: PTY {message.PtySessionId} is gone");
+            await SendAsync(new FilesListMessage { RequestId = message.RequestId, Path = path, Error = FileExplorer.NoPlace }, ct);
+            return;
+        }
+        var git = place.Repository && FileExplorer.Segments(path) is { } segments
+            ? await GitStatus.ReadAsync(place.Directory, string.Join('/', segments), ct)
+            : null;
+        var listing = await Task.Run(() => FileExplorer.List(place.Directory, path, git), ct);
+        Log($"Folder '{path}' in {place.Directory}: " + (listing.Error ?? $"{listing.Entries!.Count} entries{(listing.Truncated ? " (truncated)" : "")}{(place.Repository && git is null ? ", git did not answer" : "")}"));
+        await SendAsync(new FilesListMessage
+        {
+            RequestId = message.RequestId,
+            Path = path,
+            Place = PlaceOf(place),
+            Entries = listing.Entries?.Select(e => new FilesEntry { Name = e.Name, Kind = e.Kind, Size = e.Size, Git = e.Git, Ignored = e.Ignored }).ToList(),
+            Truncated = listing.Truncated,
+            Error = listing.Error,
+        }, ct);
+    }
+
+    /// <summary>One file of the code explorer, read only. Its content is never logged.</summary>
+    private async Task HandleFilesReadRequestAsync(IncomingMessage message, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(message.RequestId) || message.Path is not { Length: > 0 } path)
+        {
+            Log("files.read.request ignored: requestId and path are required");
+            return;
+        }
+        if (await FilesPlaceAsync(message.PtySessionId, ct) is not { } place)
+        {
+            Log($"File '{path}' not read: PTY {message.PtySessionId} is gone");
+            await SendAsync(new FilesReadMessage { RequestId = message.RequestId, Path = path, Error = FileExplorer.NoPlace }, ct);
+            return;
+        }
+        var file = await Task.Run(() => FileExplorer.Read(place.Directory, path, message.Reveal == true, FilesMask()), ct);
+        Log($"File '{path}' in {place.Directory}: " + (file.Error ?? $"{file.Size} bytes sent{(message.Reveal == true ? " (asked to reveal)" : "")}"));
+        await SendAsync(new FilesReadMessage
+        {
+            RequestId = message.RequestId,
+            Path = path,
+            Content = file.Content,
+            Encoding = file.Encoding,
+            MimeType = file.MimeType,
+            Size = file.Size,
+            ModifiedAt = file.ModifiedAt,
+            Error = file.Error,
+        }, ct);
     }
 
     /// <summary>
