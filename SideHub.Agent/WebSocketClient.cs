@@ -15,7 +15,7 @@ using SideHub.Agent.Usage;
 
 namespace SideHub.Agent;
 
-public class WebSocketClient : IAsyncDisposable, IUpdateClient
+public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
 {
     private readonly AgentConfig _config;
     private readonly CommandExecutor _executor;
@@ -477,6 +477,7 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
         _cliStates.Clear(ptySessionId);
         _cliMessages.Clear(ptySessionId);
         StopConversationWatch(ptySessionId);
+        RunInBackground("browser close", () => CloseBrowserAsync(ptySessionId));
         _ptySecrets.TryRemove(ptySessionId, out _);
         StopClaudeTitleWatchers(ptySessionId);
         if (!OperatingSystem.IsWindows())
@@ -1549,8 +1550,9 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
                 ReportConnection(connected: true);
 
                 await SendConnectedMessageAsync(ct);
-                // The backend asks again for the PTYs still looked at in Conversation mode
+                // The backend asks again for the PTYs still looked at in Conversation mode, and for the browsers watched
                 StopAllConversationWatches();
+                StopAllBrowserWatches();
                 await ReportAlivePtySessionsAsync(ct);
                 await ReplayHeldRunEndsAsync(ct);
                 RunInBackground("pending run.usage replay", () => _usageCollector.ReplayPendingAsync(ct));
@@ -1945,6 +1947,12 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
                     break;
                 case "pty.conversation.watch":
                     HandleConversationWatch(message, ct);
+                    break;
+                case "pty.browser.watch":
+                    HandleBrowserWatch(message, ct);
+                    break;
+                case "pty.browser.still.request":
+                    RunInBackground("pty.browser.still.request", () => HandleBrowserStillRequestAsync(message, ct));
                     break;
                 // The backend recorded a secret a run of a test execution just set (`sidehub-cli test value set --secret`).
                 // It comes from the backend and not from the terminal: a CLI may hide the notification FIFO from the
@@ -2766,6 +2774,8 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
 
             // Its CLI started here (the agent's repository, worktree or checkout) trusts the folder without asking.
             ptyEnv[PtyEnvironmentPolicy.OpenedFolderVariable] = OpenedFolder(cwd);
+            // Its Playwright drives a browser the agent starts on demand, so SideHub can show it live
+            OpenBrowserEndpoint(ptySessionId, ptyEnv, ct);
 
             Log($"Starting PTY session {ptySessionId} with {shell} ({columns}x{rows}) in {cwd}");
 
@@ -3672,6 +3682,7 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
                     await SendAsync(cliMessage, ct);
                 if (session.Executor.Foreground is { } foreground)
                     await SendAsync(new PtyForegroundMessage { PtySessionId = ptySessionId, Process = foreground.Process }, ct);
+                await ReportOpenBrowserAsync(ptySessionId, ct);
             }
         }
 
@@ -3735,6 +3746,8 @@ public class WebSocketClient : IAsyncDisposable, IUpdateClient
         // The application of a local test execution does not outlive the agent that started it.
         await _testApp.DisposeAsync();
         await _lsp.DisposeAsync();
+        // The terminals' browsers do not outlive the agent, nor their temporary profiles
+        await Task.WhenAll(_ptyBrowsers.Keys.ToList().Select(CloseBrowserAsync));
 
         // Dispose multi-PTY sessions
         foreach (var (sid, session) in _ptySessions)

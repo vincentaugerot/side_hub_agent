@@ -120,6 +120,10 @@ public class IncomingMessage
     [JsonPropertyName("on")]
     public bool? On { get; init; }
 
+    /// <summary><c>pty.browser.watch</c>: whether someone looks at the PTY's browser (frames are sent meanwhile).</summary>
+    [JsonPropertyName("watch")]
+    public bool? Watch { get; init; }
+
     /// <summary><c>pty.mask-secret</c>: a secret that appeared while the PTY runs (a value a test just set, SideHub doc 73),
     /// to mask in its output from now on.</summary>
     [JsonPropertyName("value")]
@@ -1047,6 +1051,116 @@ public class PtyConversationMessage
 
     [JsonPropertyName("events")]
     public required IReadOnlyList<SideHub.Agent.Conversation.ConversationEvent> Events { get; init; }
+}
+
+/// <summary>
+/// The browser of a PTY (live view of the agent's browser): <c>opened</c> when Playwright started it and each time the
+/// address of its active page changes, <c>closed</c> when it stops; replayed at the backend's reconnection for the
+/// browsers still open. No image here: frames come while someone watches (<see cref="PtyBrowserFrameMessage"/>).
+/// </summary>
+public class PtyBrowserMessage
+{
+    [JsonPropertyName("type")]
+    public string Type => "pty.browser";
+
+    [JsonPropertyName("ptySessionId")]
+    public required string PtySessionId { get; init; }
+
+    /// <summary><c>opened</c> or <c>closed</c>.</summary>
+    [JsonPropertyName("state")]
+    public required string State { get; init; }
+
+    [JsonPropertyName("url")]
+    public string? Url { get; init; }
+
+    [JsonPropertyName("title")]
+    public string? Title { get; init; }
+
+    [JsonPropertyName("viewport")]
+    public PtyBrowserViewport? Viewport { get; init; }
+
+    [JsonPropertyName("at")]
+    public DateTime At { get; init; }
+}
+
+public class PtyBrowserViewport
+{
+    [JsonPropertyName("width")]
+    public int Width { get; init; }
+
+    [JsonPropertyName("height")]
+    public int Height { get; init; }
+}
+
+/// <summary>An image of the PTY's browser while someone watches it (<c>pty.browser.watch</c>): JPEG as base64, at most 5 a second.</summary>
+public class PtyBrowserFrameMessage
+{
+    [JsonPropertyName("type")]
+    public string Type => "pty.browser.frame";
+
+    [JsonPropertyName("ptySessionId")]
+    public required string PtySessionId { get; init; }
+
+    [JsonPropertyName("data")]
+    public required string Data { get; init; }
+
+    [JsonPropertyName("width")]
+    public int Width { get; init; }
+
+    [JsonPropertyName("height")]
+    public int Height { get; init; }
+
+    [JsonPropertyName("at")]
+    public DateTime At { get; init; }
+}
+
+/// <summary>What the PTY's CLI did in its browser (a Playwright tool call read from its transcript), while it is watched.</summary>
+public class PtyBrowserActionMessage
+{
+    [JsonPropertyName("type")]
+    public string Type => "pty.browser.action";
+
+    [JsonPropertyName("ptySessionId")]
+    public required string PtySessionId { get; init; }
+
+    /// <summary>The Playwright tool: <c>browser_click</c>, <c>browser_navigate</c>…</summary>
+    [JsonPropertyName("tool")]
+    public required string Tool { get; init; }
+
+    /// <summary>A short label: « Clique « Appliquer » ».</summary>
+    [JsonPropertyName("label")]
+    public required string Label { get; init; }
+
+    [JsonPropertyName("at")]
+    public DateTime At { get; init; }
+}
+
+/// <summary>The answer to <c>pty.browser.still.request</c>: one image of the active page, or <see cref="Error"/>.</summary>
+public class PtyBrowserStillMessage
+{
+    [JsonPropertyName("type")]
+    public string Type => "pty.browser.still";
+
+    [JsonPropertyName("requestId")]
+    public required string RequestId { get; init; }
+
+    [JsonPropertyName("ptySessionId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PtySessionId { get; init; }
+
+    [JsonPropertyName("data"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Data { get; init; }
+
+    [JsonPropertyName("width"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Width { get; init; }
+
+    [JsonPropertyName("height"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Height { get; init; }
+
+    [JsonPropertyName("at"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTime? At { get; init; }
+
+    [JsonPropertyName("error"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Error { get; init; }
 }
 
 /// <summary>

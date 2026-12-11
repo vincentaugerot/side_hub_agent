@@ -126,13 +126,16 @@ public static partial class McpServers
 
     /// <summary>One <c>-c mcp_servers.&lt;name&gt;={…}</c> per server codex can read its secrets for.</summary>
     /// <param name="posixShell">A stdio server may be started through <c>/bin/sh -c</c> (not on Windows).</param>
-    public static IReadOnlyList<string> CodexArguments(IReadOnlyList<Server> servers, bool posixShell, List<string> warnings)
+    /// <param name="browserVariable">Also handed to a Playwright server (<see cref="CodexBrowserEndpoint"/>), when set.</param>
+    public static IReadOnlyList<string> CodexArguments(IReadOnlyList<Server> servers, bool posixShell, List<string> warnings,
+        string? browserVariable = null)
     {
         var args = new List<string>();
         foreach (var server in servers)
         {
             var table = server.Transport == Stdio
-                ? CodexStdio(server, posixShell, warnings)
+                ? CodexStdio(server, posixShell, warnings,
+                    browserVariable is not null && CodexBrowserEndpoint.IsPlaywright(server) ? browserVariable : null)
                 : CodexHttp(server, warnings);
             if (table is not null)
                 args.AddRange(["-c", $"mcp_servers.{server.Name}={table}"]);
@@ -140,11 +143,13 @@ public static partial class McpServers
         return args;
     }
 
-    private static string? CodexStdio(Server server, bool posixShell, List<string> warnings)
+    private static string? CodexStdio(Server server, bool posixShell, List<string> warnings, string? browserVariable)
     {
         var literalEnv = server.Env.Where(e => !HasReference(e.Value)).ToDictionary();
         var secretEnv = server.Env.Where(e => HasReference(e.Value)).ToList();
         var secrets = References(server.Args.Concat(secretEnv.Select(e => e.Value))).ToList();
+        // Passed by name like the secrets, from the environment the agent gave the terminal
+        var passed = browserVariable is null || secrets.Contains(browserVariable) ? secrets : [.. secrets, browserVariable];
 
         // Each variable is a secret of the same name: codex hands it over from its environment.
         if (!server.Args.Any(HasReference) && secretEnv.All(e => e.Value == $"${{{e.Key}}}"))
@@ -152,7 +157,7 @@ public static partial class McpServers
                 ("command", TomlString(server.Command!)),
                 ("args", TomlArray(server.Args)),
                 ("env", literalEnv.Count > 0 ? TomlMap(literalEnv) : null),
-                ("env_vars", secrets.Count > 0 ? TomlArray(secrets) : null));
+                ("env_vars", passed.Count > 0 ? TomlArray(passed) : null));
 
         if (!posixShell)
         {
@@ -168,7 +173,7 @@ public static partial class McpServers
             ("command", TomlString("/bin/sh")),
             ("args", TomlArray(["-c", script.ToString()])),
             ("env", literalEnv.Count > 0 ? TomlMap(literalEnv) : null),
-            ("env_vars", TomlArray(secrets)));
+            ("env_vars", TomlArray(passed)));
     }
 
     private static string? CodexHttp(Server server, List<string> warnings)

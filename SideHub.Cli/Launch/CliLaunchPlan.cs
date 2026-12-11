@@ -80,10 +80,13 @@ public sealed record CliLaunchPlan(string Cli, IReadOnlyList<string> Arguments, 
     /// <param name="runAnswerFile">The file where the agent reads a run's last answer (absolute path), null outside a
     /// run: <c>codex exec</c> writes it (<c>--output-last-message</c>), since it announces no session whose transcript
     /// the agent could read.</param>
+    /// <param name="codexBrowserServers">codex, when the terminal has a browser endpoint
+    /// (<see cref="CodexBrowserEndpoint.Variable"/>): the Playwright servers of its config files, which get the variable.
+    /// Null when there is no endpoint.</param>
     public static CliLaunchPlan For(string cli, IReadOnlyList<string> arguments, string? prompt, Version? geminiVersion,
         Func<Guid> newSessionId, StateReporting? stateReporting = null, McpSetup? mcp = null, ToolPolicy? toolPolicy = null,
         IReadOnlyList<string>? declinedProjectMcpServers = null, string? machineMcpHook = null, bool unattended = false,
-        string? runAnswerFile = null)
+        string? runAnswerFile = null, IReadOnlyList<CodexBrowserEndpoint.Server>? codexBrowserServers = null)
     {
         if (!KnownClis.Contains(cli))
             throw new ArgumentException($"Unknown CLI '{cli}'.", nameof(cli));
@@ -130,8 +133,13 @@ public sealed record CliLaunchPlan(string Cli, IReadOnlyList<string> Arguments, 
 
         var warnings = new List<string>();
         string? geminiSettings = null;
+        var browserVariable = cli == "codex" && codexBrowserServers is not null ? CodexBrowserEndpoint.Variable : null;
         if (startsConversation && mcp is { Servers.Count: > 0 })
-            geminiSettings = AddMcpServers(cli, args, mcp, warnings);
+            geminiSettings = AddMcpServers(cli, args, mcp, warnings, browserVariable);
+        // codex passes its MCP servers only the variables they list: its Playwright servers get the terminal's browser
+        if (startsConversation && browserVariable is not null)
+            args.InsertRange(0, CodexBrowserEndpoint.Arguments(codexBrowserServers!,
+                mcp?.Servers.Select(s => s.Name).ToHashSet(StringComparer.Ordinal) ?? []));
 
         if (prompt is not null)
             args.Add(prompt);
@@ -152,7 +160,7 @@ public sealed record CliLaunchPlan(string Cli, IReadOnlyList<string> Arguments, 
     public sealed record McpSetup(IReadOnlyList<McpServers.Server> Servers, bool PosixShell, string? GeminiSystemSettings);
 
     /// <summary>Adds the MCP options in front of the caller's arguments; returns gemini's system settings.</summary>
-    private static string? AddMcpServers(string cli, List<string> args, McpSetup mcp, List<string> warnings)
+    private static string? AddMcpServers(string cli, List<string> args, McpSetup mcp, List<string> warnings, string? browserVariable)
     {
         switch (cli)
         {
@@ -160,7 +168,7 @@ public sealed record CliLaunchPlan(string Cli, IReadOnlyList<string> Arguments, 
                 args.InsertRange(0, McpServers.ClaudeArguments(mcp.Servers));
                 return null;
             case "codex":
-                args.InsertRange(0, McpServers.CodexArguments(mcp.Servers, mcp.PosixShell, warnings));
+                args.InsertRange(0, McpServers.CodexArguments(mcp.Servers, mcp.PosixShell, warnings, browserVariable));
                 return null;
             case "gemini":
                 if (McpServers.Gemini(mcp.Servers, mcp.GeminiSystemSettings, warnings) is not { } gemini)

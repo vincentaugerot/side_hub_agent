@@ -63,7 +63,8 @@ public static class LaunchCommand
         var taskId = Environment.GetEnvironmentVariable(ClaudeWorkspaceTrust.TaskIdVariable);
         var unattendedCodex = CodexWorkspaceTrust.Applies(cli, args[1..], runId, taskId);
         var plan = CliLaunchPlan.For(cli, args[1..], prompt, geminiVersion, Guid.NewGuid, nested ? null : StateReporting(cli), McpSetup(cli, warnings),
-            ToolPolicy(), declinedMcp, MachineMcpHook(), unattended: unattendedCodex, runAnswerFile: nested ? null : RunAnswerFile());
+            ToolPolicy(), declinedMcp, MachineMcpHook(), unattended: unattendedCodex, runAnswerFile: nested ? null : RunAnswerFile(),
+            codexBrowserServers: CodexBrowserServers(cli));
         if (plan.Refusal is { } refusal)
         {
             Console.Error.WriteLine($"sidehub-cli launch: {refusal}");
@@ -266,6 +267,12 @@ public static class LaunchCommand
             // Run through `dotnet sidehub-cli.dll` (development), the process is dotnet itself.
             && Path.GetFileNameWithoutExtension(program).Equals("sidehub-cli", StringComparison.OrdinalIgnoreCase)
             ? program
+            : null;
+
+    /// <summary>codex in a terminal with a browser endpoint: the Playwright servers of its config files; null otherwise.</summary>
+    private static IReadOnlyList<CodexBrowserEndpoint.Server>? CodexBrowserServers(string cli) =>
+        cli == "codex" && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(CodexBrowserEndpoint.Variable))
+            ? CodexBrowserEndpoint.FromFiles(CodexBrowserEndpoint.ConfigPaths(Directory.GetCurrentDirectory()))
             : null;
 
     /// <summary>The run's MCP servers (<c>$SIDEHUB_PTY_MCP_SERVERS</c>, set by the agent), null when there are none.</summary>

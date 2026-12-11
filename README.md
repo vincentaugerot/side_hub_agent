@@ -674,6 +674,7 @@ side_hub_agent/
 │   ├── DaemonManager.cs, InstanceRegistry.cs, RotatingLogWriter.cs
 │   ├── Usage/                     # Token usage from CLI transcripts, pending queue
 │   ├── Review/                    # Work review: photos of the folder, changes, diffs
+│   ├── Browser/                   # The terminals' browser shown live: Playwright's endpoint, Chromium on demand
 │   ├── Models/                    # WebSocket message DTOs
 │   ├── cli-wrappers/              # claude / codex / gemini / copilot / agy wrappers (bash)
 │   └── pty-helper/                # Node.js + node-pty
@@ -695,6 +696,12 @@ Offline after every reboot: `sidehub-agent service install` (see [Running as a s
 **Agent won't connect**: check the token (see [Agent token](#agent-token); a `401` at the handshake
 means it matches no agent: copy the setup command again from SideHub), that `sidehubUrl` uses `wss://`, and that
 outbound HTTPS/WebSocket traffic to `api.sidehub.io` is allowed.
+
+**The CLI's browser is not shown live**: each terminal's Playwright MCP gets a browser of its own
+(`PLAYWRIGHT_MCP_CDP_ENDPOINT`, a local address), started at its first connection, when the agent finds a Chromium:
+Playwright's (`npx playwright install chromium`), else Chrome or Chromium on the machine. Without one, or when you set
+`PLAYWRIGHT_MCP_CDP_ENDPOINT` yourself, Playwright launches its own browser as before, not shown in SideHub. The browser
+stops when the CLI closes it or exits, after 10 minutes without it, or with the terminal.
 
 **"Configuration directory not found"**: run `sidehub-agent` from the project folder that holds
 `.sidehub/`.
