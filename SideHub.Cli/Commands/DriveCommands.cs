@@ -150,13 +150,12 @@ public static class DriveCommands
 
     public static async Task<int> CreateJsonAsync(SideHubApiClient client, string[] args, bool json)
     {
-        var unknown = ValidateKnownFlags(args, CreateJsonFlags);
-        if (unknown is not null) return unknown.Value;
+        if (CommandArgs.Parse(args, CreateJsonOptions) is not { } parsed) return 1;
 
-        var title = GetOption(args, "--title");
-        var content = GetOption(args, "--content");
-        var filePath = GetOption(args, "--file");
-        var parentId = GetOption(args, "--parent");
+        var title = parsed.Get("--title");
+        var content = parsed.Get("--content");
+        var filePath = parsed.Get("--file");
+        var parentId = parsed.Get("--parent");
 
         if (string.IsNullOrEmpty(title))
         {
@@ -208,12 +207,11 @@ public static class DriveCommands
 
     public static async Task<int> QueryAsync(SideHubApiClient client, string[] args, bool json)
     {
-        var unknown = ValidateKnownFlags(args, QueryFlags);
-        if (unknown is not null) return unknown.Value;
+        if (CommandArgs.Parse(args, QueryOptions, "--raw") is not { } parsed) return 1;
 
-        var itemId = args.FirstOrDefault(a => !a.StartsWith("--"));
-        var path = GetOption(args, "--path");
-        var raw = args.Contains("--raw");
+        var itemId = parsed.Positional;
+        var path = parsed.Get("--path");
+        var raw = parsed.Has("--raw");
 
         if (string.IsNullOrEmpty(itemId) || string.IsNullOrEmpty(path))
         {
@@ -258,10 +256,9 @@ public static class DriveCommands
 
     public static async Task<int> PatchAsync(SideHubApiClient client, string[] args, bool json)
     {
-        var unknown = ValidateKnownFlags(args, PatchFlags);
-        if (unknown is not null) return unknown.Value;
+        if (CommandArgs.Parse(args, PatchOptions) is not { } parsed) return 1;
 
-        var itemId = args.FirstOrDefault(a => !a.StartsWith("--"));
+        var itemId = parsed.Positional;
         if (string.IsNullOrEmpty(itemId))
         {
             Console.Error.WriteLine("Usage: sidehub-cli drive patch <id> [--set <pointer>=<value>]* [--delete <pointer>]* [--ops-file <path>]");
@@ -270,7 +267,7 @@ public static class DriveCommands
             return 1;
         }
 
-        var opsFile = GetOption(args, "--ops-file");
+        var opsFile = parsed.Get("--ops-file");
         string opsJson;
 
         if (opsFile is not null)
@@ -282,11 +279,10 @@ public static class DriveCommands
         else
         {
             var ops = new JsonArray();
-            for (int i = 0; i < args.Length - 1; i++)
+            foreach (var (flag, spec) in parsed.Options)
             {
-                if (args[i] == "--set")
+                if (flag == "--set")
                 {
-                    var spec = args[i + 1];
                     var eq = spec.IndexOf('=');
                     if (eq < 0)
                     {
@@ -303,12 +299,12 @@ public static class DriveCommands
                         ["value"] = value
                     });
                 }
-                else if (args[i] == "--delete")
+                else if (flag == "--delete")
                 {
                     ops.Add(new JsonObject
                     {
                         ["op"] = "remove",
-                        ["path"] = args[i + 1]
+                        ["path"] = spec
                     });
                 }
             }
@@ -529,14 +525,13 @@ public static class DriveCommands
 
     public static async Task<int> CreateAsync(SideHubApiClient client, string[] args, bool json)
     {
-        var unknown = ValidateKnownFlags(args, CreateFlags);
-        if (unknown is not null) return unknown.Value;
+        if (CommandArgs.Parse(args, CreateOptions) is not { } parsed) return 1;
 
-        var title = GetOption(args, "--title");
-        var content = GetOption(args, "--content");
-        var filePath = GetOption(args, "--file");
-        var parentId = GetOption(args, "--parent");
-        var type = GetOption(args, "--type");
+        var title = parsed.Get("--title");
+        var content = parsed.Get("--content");
+        var filePath = parsed.Get("--file");
+        var parentId = parsed.Get("--parent");
+        var type = parsed.Get("--type");
 
         if (string.IsNullOrEmpty(title))
         {
@@ -586,13 +581,12 @@ public static class DriveCommands
 
     public static async Task<int> UpdateAsync(SideHubApiClient client, string[] args, bool json)
     {
-        var unknown = ValidateKnownFlags(args, UpdateFlags);
-        if (unknown is not null) return unknown.Value;
+        if (CommandArgs.Parse(args, UpdateOptions) is not { } parsed) return 1;
 
-        var pageId = args.FirstOrDefault(a => !a.StartsWith("--"));
-        var title = GetOption(args, "--title");
-        var content = GetOption(args, "--content");
-        var filePath = GetOption(args, "--file");
+        var pageId = parsed.Positional;
+        var title = parsed.Get("--title");
+        var content = parsed.Get("--content");
+        var filePath = parsed.Get("--file");
 
         if (string.IsNullOrEmpty(pageId))
         {
@@ -952,45 +946,12 @@ public static class DriveCommands
         return null;
     }
 
-    private static readonly HashSet<string> CreateFlags = new()
-    {
-        "--title", "--content", "--file", "--parent", "--type", "--json"
-    };
-
-    private static readonly HashSet<string> UpdateFlags = new()
-    {
-        "--title", "--content", "--file", "--json"
-    };
-
-    private static readonly HashSet<string> CreateJsonFlags = new()
-    {
-        "--title", "--content", "--file", "--parent", "--json"
-    };
-
-    private static readonly HashSet<string> QueryFlags = new()
-    {
-        "--path", "--raw", "--json"
-    };
-
-    private static readonly HashSet<string> PatchFlags = new()
-    {
-        "--set", "--delete", "--ops-file", "--json"
-    };
-
-    private static int? ValidateKnownFlags(string[] args, HashSet<string> known)
-    {
-        for (int i = 0; i < args.Length; i++)
-        {
-            var a = args[i];
-            if (!a.StartsWith("--")) continue;
-            if (!known.Contains(a))
-            {
-                Console.Error.WriteLine($"Error: unknown flag '{a}'");
-                return 1;
-            }
-        }
-        return null;
-    }
+    // The options of each command that take a value (see CommandArgs)
+    private static readonly string[] CreateOptions = ["--title", "--content", "--file", "--parent", "--type"];
+    private static readonly string[] UpdateOptions = ["--title", "--content", "--file"];
+    private static readonly string[] CreateJsonOptions = ["--title", "--content", "--file", "--parent"];
+    private static readonly string[] QueryOptions = ["--path"];
+    private static readonly string[] PatchOptions = ["--set", "--delete", "--ops-file"];
 
     /// <summary>
     /// A page that opens on a YAML front matter is meant as an OKF concept: says on stderr what keeps it from reading

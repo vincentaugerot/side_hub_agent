@@ -4,35 +4,26 @@ namespace SideHub.Cli.Commands;
 
 public static class SqliteCommands
 {
-    private static readonly HashSet<string> QueryFlags = new()
-    {
-        "--sql", "--param", "--row-limit", "--timeout", "--json"
-    };
-    private static readonly HashSet<string> ExecFlags = new()
-    {
-        "--sql", "--param", "--allow-ddl", "--timeout", "--json"
-    };
-    private static readonly HashSet<string> SchemaFlags = new() { "--json" };
-    private static readonly HashSet<string> CreateFlags = new()
-    {
-        "--title", "--schema", "--schema-file", "--parent", "--json"
-    };
+    // The options of each command that take a value (see CommandArgs)
+    private static readonly string[] QueryOptions = ["--sql", "--param", "--row-limit", "--timeout"];
+    private static readonly string[] ExecOptions = ["--sql", "--param", "--timeout"];
+    private static readonly string[] CreateOptions = ["--title", "--schema", "--schema-file", "--parent"];
 
     public static async Task<int> QueryAsync(SideHubApiClient client, string[] args, bool json)
     {
-        if (ValidateKnownFlags(args, QueryFlags) is { } err) return err;
+        if (CommandArgs.Parse(args, QueryOptions) is not { } parsed) return 1;
 
-        var itemId = args.FirstOrDefault(a => !a.StartsWith("--"));
-        var sql = GetOption(args, "--sql");
+        var itemId = parsed.Positional;
+        var sql = parsed.Get("--sql");
         if (string.IsNullOrEmpty(itemId) || string.IsNullOrEmpty(sql))
         {
             Console.Error.WriteLine("Usage: sidehub-cli sqlite query <itemId> --sql \"SELECT ...\" [--param V]* [--row-limit N] [--timeout SEC] [--json]");
             return 1;
         }
 
-        var parameters = GetAllOptions(args, "--param").Cast<object?>().ToArray();
-        var rowLimit = ParseIntOption(args, "--row-limit");
-        var timeout = ParseIntOption(args, "--timeout");
+        var parameters = parsed.GetAll("--param").Cast<object?>().ToArray();
+        var rowLimit = ParseInt(parsed.Get("--row-limit"));
+        var timeout = ParseInt(parsed.Get("--timeout"));
 
         var result = await client.SqliteQueryAsync(itemId, sql, parameters, rowLimit, timeout);
 
@@ -48,19 +39,19 @@ public static class SqliteCommands
 
     public static async Task<int> ExecAsync(SideHubApiClient client, string[] args, bool json)
     {
-        if (ValidateKnownFlags(args, ExecFlags) is { } err) return err;
+        if (CommandArgs.Parse(args, ExecOptions, "--allow-ddl") is not { } parsed) return 1;
 
-        var itemId = args.FirstOrDefault(a => !a.StartsWith("--"));
-        var sql = GetOption(args, "--sql");
+        var itemId = parsed.Positional;
+        var sql = parsed.Get("--sql");
         if (string.IsNullOrEmpty(itemId) || string.IsNullOrEmpty(sql))
         {
             Console.Error.WriteLine("Usage: sidehub-cli sqlite exec <itemId> --sql \"INSERT ...\" [--param V]* [--allow-ddl] [--timeout SEC] [--json]");
             return 1;
         }
 
-        var parameters = GetAllOptions(args, "--param").Cast<object?>().ToArray();
-        var allowDdl = args.Contains("--allow-ddl");
-        var timeout = ParseIntOption(args, "--timeout");
+        var parameters = parsed.GetAll("--param").Cast<object?>().ToArray();
+        var allowDdl = parsed.Has("--allow-ddl");
+        var timeout = ParseInt(parsed.Get("--timeout"));
 
         var result = await client.SqliteExecAsync(itemId, sql, parameters, allowDdl, timeout);
 
@@ -79,9 +70,9 @@ public static class SqliteCommands
 
     public static async Task<int> SchemaAsync(SideHubApiClient client, string[] args, bool json)
     {
-        if (ValidateKnownFlags(args, SchemaFlags) is { } err) return err;
+        if (CommandArgs.Parse(args, []) is not { } parsed) return 1;
 
-        var itemId = args.FirstOrDefault(a => !a.StartsWith("--"));
+        var itemId = parsed.Positional;
         if (string.IsNullOrEmpty(itemId))
         {
             Console.Error.WriteLine("Usage: sidehub-cli sqlite schema <itemId> [--json]");
@@ -128,12 +119,12 @@ public static class SqliteCommands
 
     public static async Task<int> CreateAsync(SideHubApiClient client, string[] args, bool json)
     {
-        if (ValidateKnownFlags(args, CreateFlags) is { } err) return err;
+        if (CommandArgs.Parse(args, CreateOptions) is not { } parsed) return 1;
 
-        var title = GetOption(args, "--title");
-        var schema = GetOption(args, "--schema");
-        var schemaFile = GetOption(args, "--schema-file");
-        var parentId = GetOption(args, "--parent");
+        var title = parsed.Get("--title");
+        var schema = parsed.Get("--schema");
+        var schemaFile = parsed.Get("--schema-file");
+        var parentId = parsed.Get("--parent");
 
         if (string.IsNullOrEmpty(title))
         {
@@ -211,38 +202,5 @@ public static class SqliteCommands
             Console.WriteLine("(results truncated; pass --row-limit to expand or refine the query)");
     }
 
-    private static string? GetOption(string[] args, string flag)
-    {
-        for (int i = 0; i < args.Length - 1; i++)
-            if (args[i] == flag) return args[i + 1];
-        return null;
-    }
-
-    private static IEnumerable<string> GetAllOptions(string[] args, string flag)
-    {
-        for (int i = 0; i < args.Length - 1; i++)
-            if (args[i] == flag) yield return args[i + 1];
-    }
-
-    private static int? ParseIntOption(string[] args, string flag)
-    {
-        var s = GetOption(args, flag);
-        if (s is null) return null;
-        return int.TryParse(s, out var v) ? v : null;
-    }
-
-    private static int? ValidateKnownFlags(string[] args, HashSet<string> known)
-    {
-        for (int i = 0; i < args.Length; i++)
-        {
-            var a = args[i];
-            if (!a.StartsWith("--")) continue;
-            if (!known.Contains(a))
-            {
-                Console.Error.WriteLine($"Error: unknown flag '{a}'");
-                return 1;
-            }
-        }
-        return null;
-    }
+    private static int? ParseInt(string? value) => int.TryParse(value, out var v) ? v : null;
 }
