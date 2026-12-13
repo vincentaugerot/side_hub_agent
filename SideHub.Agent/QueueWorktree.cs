@@ -149,7 +149,8 @@ public sealed class QueueWorktree
     /// nothing (a <c>develop</c> made by <c>git checkout -b</c> then pushed without <c>-u</c>), the branch of the same
     /// name on the folder's remote (<c>origin</c>, else its only one), which a push creates if it is not there yet.
     /// Otherwise the queue's branch would keep following the branch it was made from (<c>origin/main</c>) while catching
-    /// up with the folder's: the work of <c>develop</c> pushed onto <c>main</c>. Each null when there is none.
+    /// up with the folder's: the work of <c>develop</c> pushed onto <c>main</c>. Each null when there is none, the
+    /// upstream also when git could not read it: the queue's branch then keeps the one it has.
     /// </summary>
     private async Task<(string? Branch, (string Ref, string Remote, string RemoteBranch)? Upstream)> FolderBranchAsync(
         string top, CancellationToken ct)
@@ -158,7 +159,8 @@ public sealed class QueueWorktree
             is { Succeeded: true } symbolic && symbolic.Output.Trim() is { Length: > 0 } name ? name : null;
         if (branch is null)
             return (null, null);
-        if (await OutgoingCommitsReader.UpstreamAsync(top, branch, ct) is { } upstream)
+        var (upstream, failed) = await OutgoingCommitsReader.UpstreamAsync(top, branch, ct);
+        if (upstream is not null || failed)
             return (branch, upstream);
         return (branch, await FolderRemoteAsync(top, ct) is { } remote ? ($"refs/remotes/{remote}/{branch}", remote, branch) : null);
     }
@@ -184,15 +186,20 @@ public sealed class QueueWorktree
     }
 
     /// <summary>Sets the branch's upstream to <paramref name="upstream"/> unless it is already it. Written in the config
-    /// rather than by <c>--set-upstream-to</c>, which refuses a remote branch not fetched yet (or not pushed yet).</summary>
+    /// rather than by <c>--set-upstream-to</c>, which refuses a remote branch not fetched yet (or not pushed yet). Only
+    /// when the current one was read, and never cut by <paramref name="ct"/> (the connection lost): a <c>git config</c>
+    /// killed while it writes leaves a <c>config.lock</c> that blocks every later write to the repository's config.</summary>
     private async Task FollowAsync((string Ref, string Remote, string RemoteBranch) upstream, CancellationToken ct)
     {
-        var current = await OutgoingCommitsReader.UpstreamAsync(Path, Branch, ct);
+        var (current, failed) = await OutgoingCommitsReader.UpstreamAsync(Path, Branch, ct);
+        ct.ThrowIfCancellationRequested();
+        if (failed)
+            return;
         if (current is { } same && same.Remote == upstream.Remote && same.RemoteBranch == upstream.RemoteBranch)
             return;
         var name = $"{upstream.Remote}/{upstream.RemoteBranch}";
-        var tracked = await Git(Path, LocalTimeout, ct, "config", $"branch.{Branch}.remote", upstream.Remote) is { Succeeded: true }
-            ? await Git(Path, LocalTimeout, ct, "config", $"branch.{Branch}.merge", $"refs/heads/{upstream.RemoteBranch}")
+        var tracked = await Git(Path, LocalTimeout, CancellationToken.None, "config", $"branch.{Branch}.remote", upstream.Remote) is { Succeeded: true }
+            ? await Git(Path, LocalTimeout, CancellationToken.None, "config", $"branch.{Branch}.merge", $"refs/heads/{upstream.RemoteBranch}")
             : null;
         if (tracked is not { Succeeded: true })
             _log($"Queue worktree {Path}: its branch does not follow {name} ({FirstLine(tracked?.Error) ?? "git config failed"})");

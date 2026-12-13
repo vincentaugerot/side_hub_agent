@@ -268,7 +268,10 @@ public sealed partial class TaskWorktrees
     private static async Task<(int? Ahead, string? Upstream)> AheadAsync(string path, string? branch, CancellationToken ct)
     {
         string? upstream = null;
-        if (branch is not null && await OutgoingCommitsReader.UpstreamAsync(path, branch, ct) is { } followed)
+        var (read, failed) = branch is null ? default : await OutgoingCommitsReader.UpstreamAsync(path, branch, ct);
+        if (failed)
+            return (null, null);
+        if (read is { } followed)
         {
             upstream = $"{followed.Remote}/{followed.RemoteBranch}";
             if (await Git(path, ct, "rev-parse", "--verify", "--quiet", $"{followed.Ref}^{{commit}}") is { Succeeded: true })

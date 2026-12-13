@@ -185,6 +185,66 @@ public sealed class QueueWorktreeTests : IDisposable
     }
 
     [Fact]
+    public async Task A_connection_cut_while_the_branch_is_checked_leaves_the_git_config_alone()
+    {
+        if (!GitAvailable)
+            return;
+        CloneWithRemote();
+        var log = new List<string>();
+        var worktree = NewWorktree(log);
+        await worktree.PrepareAsync(Work, CancellationToken.None);
+        log.Clear();
+        var config = Path.Combine(Work, ".git", "config");
+        var content = File.ReadAllText(config);
+        var written = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(config, written);
+
+        // Cut at every moment of the check, from before its first git command to after its last one.
+        var check = Stopwatch.StartNew();
+        await worktree.FollowFolderUpstreamAsync(Work, CancellationToken.None);
+        var longest = check.Elapsed * 1.5;
+        const int cuts = 30;
+        for (var i = 0; i < cuts; i++)
+        {
+            using var connection = new CancellationTokenSource();
+            var following = worktree.FollowFolderUpstreamAsync(Work, connection.Token);
+            await Task.WhenAny(following, Task.Delay(longest * i / cuts));
+            connection.Cancel();
+            try { await following; }
+            catch (OperationCanceledException) { }
+        }
+
+        Assert.Empty(log);
+        Assert.Equal(content, File.ReadAllText(config));
+        Assert.Equal(written, File.GetLastWriteTimeUtc(config));
+        Assert.False(File.Exists(config + ".lock"));
+    }
+
+    [Fact]
+    public async Task An_upstream_git_could_not_read_is_not_taken_for_none()
+    {
+        if (!GitAvailable)
+            return;
+        CloneWithRemote();
+        var log = new List<string>();
+        var worktree = NewWorktree(log);
+        await worktree.PrepareAsync(Work, CancellationToken.None);
+        log.Clear();
+        // A config of the worktree's own that git refuses: the upstream cannot be read there, only in the folder.
+        Git(Work, "config", "extensions.worktreeConfig", "true");
+        File.WriteAllText(Git(worktree.Path, "rev-parse", "--path-format=absolute", "--git-path", "config.worktree"),
+            "[branch \"broken\"]\n\tmerge\n");
+        var config = Path.Combine(Work, ".git", "config");
+        var written = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(config, written);
+
+        await worktree.FollowFolderUpstreamAsync(Work, CancellationToken.None);
+
+        Assert.Empty(log);
+        Assert.Equal(written, File.GetLastWriteTimeUtc(config));
+    }
+
+    [Fact]
     public async Task Without_a_worktree_the_folder_s_upstream_is_left_alone()
     {
         if (!GitAvailable)

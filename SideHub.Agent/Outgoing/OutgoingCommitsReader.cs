@@ -41,7 +41,10 @@ public static partial class OutgoingCommitsReader
             return new GitOutgoingMessage { Branch = branch };
         var head = headResult.Output.Trim();
 
-        var upstream = await UpstreamAsync(directory, branch, ct);
+        var (upstream, upstreamFailed) = await UpstreamAsync(directory, branch, ct);
+        // Not taken for a branch without upstream: its push would go to its namesake.
+        if (upstreamFailed)
+            return Failed(OutgoingErrors.GitFailed, branch);
         string remote;
         string remoteBranch;
         if (upstream is not null)
@@ -101,25 +104,28 @@ public static partial class OutgoingCommitsReader
     private static GitOutgoingMessage Failed(string error, string? branch = null) =>
         new() { Branch = branch, Error = error };
 
-    /// <summary>The branch's upstream on a remote (a local upstream, remote ".", does not count).</summary>
-    internal static async Task<(string Ref, string Remote, string RemoteBranch)?> UpstreamAsync(string directory, string branch, CancellationToken ct)
+    /// <summary>The branch's upstream on a remote (a local upstream, remote ".", does not count); null when it has none.
+    /// Failed when git could not tell (killed on <paramref name="ct"/> or its time limit, or in error): the branch may
+    /// well have one.</summary>
+    internal static async Task<((string Ref, string Remote, string RemoteBranch)? Upstream, bool Failed)> UpstreamAsync(
+        string directory, string branch, CancellationToken ct)
     {
         // A pattern also matches the refs below it (refs/heads/feat matches refs/heads/feat/x): the line is picked by name.
         var refName = $"refs/heads/{branch}";
         var result = await RunAsync(directory,
             ["for-each-ref", "--format=%(refname)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)", refName], ct);
         if (result is not { Succeeded: true })
-            return null;
+            return (null, true);
         foreach (var line in result.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
             if (line.Split('\0') is not [var name, var upstream, var remote, var remoteRef] || name != refName)
                 continue;
             if (upstream.Length == 0 || remote.Length == 0 || remote == ".")
-                return null;
+                return (null, false);
             var remoteBranch = remoteRef.StartsWith("refs/heads/", StringComparison.Ordinal) ? remoteRef["refs/heads/".Length..] : branch;
-            return (upstream, remote, remoteBranch);
+            return ((upstream, remote, remoteBranch), false);
         }
-        return null;
+        return (null, false);
     }
 
     /// <summary>The commits of <paramref name="range"/>, newest first, one more than listed (to know it was cut).</summary>
