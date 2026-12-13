@@ -370,7 +370,8 @@ public sealed class TestAppHostTests : TestAppHostFixture
         var pid = int.Parse(PlayedFile("pid.txt"));
         using (var process = Process.GetProcessById(pid))
             process.Kill();
-        Assert.True(await EventuallyAsync(() => !Runs(pid)));
+        // Reaped too, not only a zombie: .NET says it exited from then on.
+        Assert.True(await EventuallyAsync(() => !Runs(pid) && !Directory.Exists($"/proc/{pid}")));
 
         var again = await Host.EnsureAsync(execution, address, null, CancellationToken.None);
 
