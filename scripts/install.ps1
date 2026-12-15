@@ -235,7 +235,9 @@ function Get-RunningAgentDirs {
     $registry = Join-Path $env:USERPROFILE ".sidehub\instances.json"
     if (-not (Test-Path -LiteralPath $registry)) { return @() }
     try {
-        $entries = @(Get-Content -LiteralPath $registry -Raw | ConvertFrom-Json)
+        # Assigned before being looped over: Windows PowerShell 5.1 outputs the whole array as one object, and
+        # @(... | ConvertFrom-Json) would hold a single entry with every project's directory
+        $entries = Get-Content -LiteralPath $registry -Raw | ConvertFrom-Json
     } catch {
         return @()
     }
@@ -243,8 +245,10 @@ function Get-RunningAgentDirs {
         if (-not $entry.directory) { continue }
         $pidFile = Join-Path $entry.directory ".sidehub\run\sidehub-agent.pid"
         if (-not (Test-Path -LiteralPath $pidFile)) { continue }
+        # A daemon stopping right now deletes its PID file: unreadable or empty means not running
+        $pidText = "$(Get-Content -LiteralPath $pidFile -Raw -ErrorAction SilentlyContinue)".Trim()
         $agentPid = 0
-        if ([int]::TryParse((Get-Content -LiteralPath $pidFile -Raw).Trim(), [ref]$agentPid) -and
+        if ([int]::TryParse($pidText, [ref]$agentPid) -and
             (Get-Process -Id $agentPid -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like "sidehub-agent*" })) {
             $entry.directory
         }
