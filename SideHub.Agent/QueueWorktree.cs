@@ -38,8 +38,7 @@ public sealed class QueueWorktree
     /// <summary>The task's prompt, read by <c>sidehub-cli launch --prompt-env</c> (the CLI's <c>LaunchCommand</c>).</summary>
     public const string PromptVariable = "SIDEHUB_PTY_PROMPT";
 
-    // The backend waits 10 s for a task's pty.started: creating the worktree takes about a second, the fetch must not
-    // use the rest (the last fetched state will do).
+    // The task waits for its terminal: a slow remote must not hold it (the last fetched state will do).
     private static readonly TimeSpan FetchTimeout = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan LocalTimeout = TimeSpan.FromSeconds(4);
 
@@ -83,6 +82,8 @@ public sealed class QueueWorktree
 
             if (!Exists && await CreateAsync(top, folderBranch, upstream, ct) is { } failure)
                 return Fail(failure);
+            if (await WorktreeFiles.FillAsync(Path, _log, ct) is { } unfilled)
+                return Fail(unfilled);
             if (upstream is { } followed)
                 await FollowAsync(followed, ct);
 
@@ -230,8 +231,8 @@ public sealed class QueueWorktree
             + " The integration is done before the push, from SideHub.";
     }
 
-    /// <summary>The worktree on its branch, made from the upstream of the folder's branch (else the folder's branch);
-    /// null when done, else why not.</summary>
+    /// <summary>The worktree on its branch, made from the upstream of the folder's branch (else the folder's branch),
+    /// its files not written yet (<see cref="WorktreeFiles"/>); null when done, else why not.</summary>
     private async Task<string?> CreateAsync(
         string top, string? folderBranch, (string Ref, string Remote, string RemoteBranch)? upstream, CancellationToken ct)
     {
@@ -247,8 +248,8 @@ public sealed class QueueWorktree
         if (hasBranch && await CheckedOutElsewhereAsync(top, Branch, Path, ct) is { } elsewhere)
             return $"its branch {Branch} is checked out in {elsewhere}";
         var add = hasBranch
-            ? await Git(top, LocalTimeout * 3, ct, "worktree", "add", "--quiet", "--force", Path, Branch)
-            : await Git(top, LocalTimeout * 3, ct, "worktree", "add", "--quiet", "--force", "-b", Branch, Path,
+            ? await Git(top, LocalTimeout * 3, ct, "worktree", "add", "--quiet", "--force", "--no-checkout", Path, Branch)
+            : await Git(top, LocalTimeout * 3, ct, "worktree", "add", "--quiet", "--force", "--no-checkout", "-b", Branch, Path,
                 await StartPointAsync(top, folderBranch, upstream, ct) ?? "HEAD");
         if (add is not { Succeeded: true })
             return $"git worktree add failed ({FirstLine(add?.Error) ?? "timed out"})";

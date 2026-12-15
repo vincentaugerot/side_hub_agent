@@ -457,6 +457,27 @@ public sealed class QueueWorktreeTests : IDisposable
         Assert.True(activity.Overlaps(inWorktree, 1, at.AddMinutes(-1), at.AddMinutes(5), "/home/u/.sidehub/worktrees/agent1"));
     }
 
+    [Fact]
+    public async Task A_worktree_whose_files_were_cut_short_is_filled_at_the_next_run_keeping_what_git_does_not_know()
+    {
+        if (!GitAvailable)
+            return;
+        CloneWithRemote();
+        var worktree = NewWorktree();
+        var path = (await worktree.PrepareAsync(Work, CancellationToken.None))!.Path;
+        // What a git killed while it wrote the files leaves: no index, its lock, files missing
+        var gitDirectory = Git(path, "rev-parse", "--absolute-git-dir");
+        File.Delete(Path.Combine(gitDirectory, "index"));
+        File.WriteAllText(Path.Combine(gitDirectory, "index.lock"), "");
+        File.Delete(Path.Combine(path, "readme.txt"));
+        File.WriteAllText(Path.Combine(path, "notes.txt"), "not git's");
+
+        Assert.NotNull(await worktree.PrepareAsync(Work, CancellationToken.None));
+
+        Assert.Equal("initial", File.ReadAllText(Path.Combine(path, "readme.txt")));
+        Assert.Equal("?? notes.txt", Git(path, "status", "--porcelain"));
+    }
+
     private static void Commit(string repository, string file, string message)
     {
         File.WriteAllText(Path.Combine(repository, file), message);

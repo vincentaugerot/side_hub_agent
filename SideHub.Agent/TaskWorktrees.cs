@@ -39,7 +39,7 @@ public sealed partial class TaskWorktrees
     private const string Remote = "origin";
     public static readonly TimeSpan Unused = TimeSpan.FromDays(30);
 
-    // The backend waits 10 s for pty.started: the fetch must not use them (the last fetched state will do).
+    // Someone waits for the terminal: a slow remote must not hold it (the last fetched state will do).
     private static readonly TimeSpan FetchTimeout = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan LocalTimeout = TimeSpan.FromSeconds(4);
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
@@ -67,7 +67,8 @@ public sealed partial class TaskWorktrees
 
     /// <summary>
     /// The task's worktree, ready for a run: created the first time, its branch checked out again after. A refusal when
-    /// the branch is checked out elsewhere or cannot be checked out (the person reads it as the run's failure).
+    /// the branch is checked out elsewhere or cannot be checked out, or when the worktree's files could not be written
+    /// (the person reads it as the run's failure).
     /// <see cref="TaskWorktreePreparation.InFolder"/> when no worktree can be used (not a repository, git failing): the
     /// run works in the agent's folder, as before.
     /// </summary>
@@ -98,6 +99,13 @@ public sealed partial class TaskWorktrees
 
             if (!File.Exists(System.IO.Path.Combine(path, ".git")) && await CreateAsync(top, path, remoteBranch, ct) is { } failure)
                 return InFolder(failure);
+            // Refused, never sent to the developer's folder: the next start goes on with the files.
+            if (await WorktreeFiles.FillAsync(path, _log, ct) is { } unfilled)
+            {
+                _log($"Task worktree {path} not used: {unfilled}");
+                return new TaskWorktreePreparation(null,
+                    $"The agent's worktree of this task ({path}) is not ready: {unfilled}. Run the step again.");
+            }
 
             if (remoteBranch is not null)
             {
@@ -245,7 +253,8 @@ public sealed partial class TaskWorktrees
         System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path)) is { } parent && QueueWorktree.SamePath(parent, Directory);
 
     /// <summary>Created detached at <paramref name="startAt"/> (the ticket's branch on origin, just fetched), else at the
-    /// tip of the default branch (fetched), else of the folder's HEAD; null when done.</summary>
+    /// tip of the default branch (fetched), else of the folder's HEAD, its files not written yet
+    /// (<see cref="WorktreeFiles"/>); null when done.</summary>
     private async Task<string?> CreateAsync(string top, string path, string? startAt, CancellationToken ct)
     {
         if (System.IO.Directory.Exists(path) && System.IO.Directory.EnumerateFileSystemEntries(path).Any())
@@ -264,7 +273,7 @@ public sealed partial class TaskWorktrees
         }
         // --force reuses the registration of a worktree deleted by hand. Never "worktree prune": it would also drop the
         // developer's own worktrees that are only missing for now.
-        var add = await QueueWorktree.Git(top, LocalTimeout * 3, ct, "worktree", "add", "--quiet", "--force", "--detach", path, start);
+        var add = await QueueWorktree.Git(top, LocalTimeout * 3, ct, "worktree", "add", "--quiet", "--force", "--no-checkout", "--detach", path, start);
         if (add is not { Succeeded: true })
             return $"git worktree add failed ({QueueWorktree.FirstLine(add?.Error) ?? "timed out"})";
         _log($"Task worktree created at {path}, detached at {start}");

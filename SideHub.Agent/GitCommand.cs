@@ -25,6 +25,9 @@ public static class GitCommand
         "-c", "core.fsmonitor=false",
         "-c", "safe.bareRepository=explicit",
         "-c", $"core.hooksPath={HooksPath}",
+        // Windows only, ignored elsewhere: without it git refuses paths over 260 characters, which a checkout under
+        // ~/.sidehub reaches sooner than the developer's own folder.
+        "-c", "core.longpaths=true",
     ];
 
     // The user's own choice of ssh transport for a fetch (a key, a jump host). It comes from the daemon's

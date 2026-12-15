@@ -211,6 +211,51 @@ public sealed class TaskWorktreesTests : IDisposable
         Assert.True(File.Exists(Path.Combine(path, ".git")));
     }
 
+    [Fact]
+    public async Task A_worktree_whose_files_were_cut_short_is_filled_at_the_next_run_keeping_what_git_does_not_know()
+    {
+        if (!GitAvailable)
+            return;
+        CloneWithWorkInProgress();
+        var worktrees = NewWorktrees();
+        var path = (await worktrees.PrepareAsync(Work, TaskId, CancellationToken.None)).Worktree!.Path;
+        // What a git killed while it wrote the files leaves: no index, its lock, files missing
+        var gitDirectory = Git(path, "rev-parse", "--absolute-git-dir");
+        File.Delete(Path.Combine(gitDirectory, "index"));
+        File.WriteAllText(Path.Combine(gitDirectory, "index.lock"), "");
+        File.Delete(Path.Combine(path, "readme.txt"));
+        File.WriteAllText(Path.Combine(path, "notes.txt"), "not git's");
+
+        Assert.Equal(path, (await worktrees.PrepareAsync(Work, TaskId, CancellationToken.None)).Worktree?.Path);
+
+        Assert.Equal("initial", File.ReadAllText(Path.Combine(path, "readme.txt")));
+        Assert.Equal("?? notes.txt", Git(path, "status", "--porcelain"));
+    }
+
+    [Fact]
+    public async Task A_worktree_whose_files_cannot_be_written_refuses_the_run_instead_of_sending_it_to_the_developers_folder()
+    {
+        if (!GitAvailable)
+            return;
+        CloneWithWorkInProgress();
+        // The object of readme.txt is gone: git cannot write the file
+        var blob = Git(Work, "rev-parse", "origin/develop:readme.txt");
+        var stored = Path.Combine(Work, ".git", "objects", blob[..2], blob[2..]);
+        var moved = Path.Combine(_root.FullName, "blob");
+        File.Move(stored, moved);
+        var worktrees = NewWorktrees();
+
+        var refused = await worktrees.PrepareAsync(Work, TaskId, CancellationToken.None);
+
+        Assert.Null(refused.Worktree);
+        Assert.Contains(worktrees.PathOf(TaskId), refused.Refusal);
+        Assert.Contains("Run the step again", refused.Refusal);
+
+        File.Move(moved, stored);
+        var path = (await worktrees.PrepareAsync(Work, TaskId, CancellationToken.None)).Worktree!.Path;
+        Assert.Equal("initial", File.ReadAllText(Path.Combine(path, "readme.txt")));
+    }
+
     private static void Commit(string repository, string file, string message)
     {
         File.WriteAllText(Path.Combine(repository, file), message);
