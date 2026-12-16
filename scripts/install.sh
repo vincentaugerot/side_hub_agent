@@ -110,6 +110,17 @@ report_failure() {
         "${SIDEHUB_API}/api/agent/diagnostics" > /dev/null 2>&1 || true
 }
 
+# The install started (same token prefix and platform as a failure report, nothing else): an account whose agent never
+# connects either never ran the command or failed on the way. In the background and bounded: never holds the install.
+report_started() {
+    [ "${#TOKEN}" -ge 16 ] && command -v curl > /dev/null 2>&1 || return 0
+    local body
+    body=$(printf '{"tokenPrefix":"%s","os":"%s"}' "$(json_escape "${TOKEN:0:16}")" \
+        "$(json_escape "$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)")")
+    curl -fsS -m 5 -X POST -H 'Content-Type: application/json' --data "$body" \
+        "${SIDEHUB_API}/api/agent/install-started" < /dev/null > /dev/null 2>&1 &
+}
+
 on_exit() {
     local code=$?
     [ -n "$TMP_DIR" ] && rm -rf "$TMP_DIR"
@@ -248,6 +259,14 @@ install_nodejs() {
         $SUDO rm -f "${BIN_DIR:?}/${tool:?}"
         $SUDO ln -s "$node_root/$dir_name/bin/$tool" "$BIN_DIR/$tool"
     done
+    # `npm i -g <a coding CLI>` (what setup suggests next) links it in BIN_DIR, next to npm: by default npm uses its own
+    # versioned folder, which is on nobody's PATH. This is npm's built-in configuration: a ~/.npmrc still wins.
+    # Its update notice is off: `npm i -g npm` would refuse to replace the link made above.
+    case "$BIN_DIR" in
+        */bin)
+            printf 'prefix=%s\nupdate-notifier=false\n' "${BIN_DIR%/bin}" \
+                | $SUDO tee "$node_root/$dir_name/lib/node_modules/npm/npmrc" > /dev/null ;;
+    esac
     echo "✓ Node.js $version installed in $node_root/$dir_name (node, npm and npx linked in $BIN_DIR)"
 
     # This shell, and the agent that setup starts from it, find it even when BIN_DIR is not on the PATH yet
@@ -397,6 +416,15 @@ remove_old_install() {
         echo "⚠️  The old install stays in $OLD_INSTALL_DIR: remove it, its links come first in some PATHs:"
         echo "     $command"
     fi
+}
+
+# The last line of the install: the terminal it ran in keeps its old PATH, so the commands it just showed
+# (sidehub-agent, and npm when this script installed it) would answer "command not found" there.
+this_terminal_hint() {
+    case ":$USER_PATH:" in *":$BIN_DIR:"*) return ;; esac
+    echo ""
+    echo "👉 To use these commands in this terminal, run first (a new terminal doesn't need it):"
+    echo "     export PATH=\"$BIN_DIR:\$PATH\""
 }
 
 # ~/.local/bin is not on every PATH (macOS, zsh): add it to the shell's startup file, once
@@ -605,6 +633,13 @@ prepare_agent_user() {
         echo "✓ The user $AGENT_USER exists: the agent runs as it"
     else
         useradd -m -s /bin/bash "$AGENT_USER"
+        # `npm i -g` without root: in its own ~/.local (npm's default prefix belongs to root)
+        local home
+        home=$(getent passwd "$AGENT_USER" | cut -d: -f6)
+        if [ -d "$home" ] && [ ! -e "$home/.npmrc" ]; then
+            printf 'prefix=%s/.local\n' "$home" > "$home/.npmrc"
+            chown "$AGENT_USER:" "$home/.npmrc"
+        fi
         echo "✓ User $AGENT_USER created"
     fi
     AGENT_HOME=$(getent passwd "$AGENT_USER" | cut -d: -f6)
@@ -731,6 +766,7 @@ install() {
         esac
     done
     TOKEN="$token"
+    report_started
 
     # Checked first, installed once the install folders are known (below)
     local node_status=0
@@ -904,11 +940,13 @@ install() {
         fi
         offer_boot_service "$PROJECT_DIR" "$BIN_LINK" ""
         echo "Useful commands: sidehub-agent status · sidehub-agent doctor · sidehub-agent logs · sidehub-agent stop"
+        this_terminal_hint
     else
         echo "To get started, from your project folder:"
         echo "  sidehub-agent setup --token-stdin   (then paste the token copied from SideHub)"
         echo "  (as an unprivileged user: the agent refuses to run as root)"
         echo "  sidehub-agent service install       (start it again after a reboot)"
+        this_terminal_hint
         echo ""
     fi
 }

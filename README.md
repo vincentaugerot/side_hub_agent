@@ -208,7 +208,7 @@ workflow callbacks, drive…). Disable file writes (`"allowFileWrite": false`) t
 | The output of the terminals SideHub opens (cockpit terminals and runs) | The agent token (sent only to SideHub, as an authentication header) |
 | Output of one-shot `command.execute` commands, if enabled | |
 | Whatever a CLI explicitly sends with `sidehub-cli` (task updates, step results, drive notes) | |
-| Failure reports when the agent can't install, start or connect (see below) | |
+| Failure reports when the agent can't install, start or connect, and that its install started (see below) | |
 
 ¹ The agent never reads or uploads your files on its own. But a terminal's output is whatever is
 printed in it: if a CLI or a command prints a file, that output reaches SideHub like any terminal
@@ -222,6 +222,10 @@ the same API. **No inbound port, no VPN, no reverse tunnel.**
 A failed install happens on your machine, out of SideHub's sight. So when the agent or its install
 script fails, it tells SideHub why with one anonymous HTTPS call (`POST /api/agent/diagnostics`), and
 SideHub shows the cause next to the account whose agent never connected.
+
+The install script also says that it started (`POST /api/agent/install-started`, with only `tokenPrefix` and
+`os` below), so that an agent that never connects can be told from a command that was never run. SideHub
+keeps the first start, and nothing once the agent has connected.
 
 What a report holds, and nothing else:
 

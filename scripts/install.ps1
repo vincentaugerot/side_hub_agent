@@ -74,6 +74,21 @@ function Send-InstallFailureReport {
     } catch { }
 }
 
+# The install started (same token prefix and platform as a failure report, nothing else): an account whose agent never
+# connects either never ran the command or failed on the way. Best-effort and bounded.
+function Send-InstallStarted {
+    $token = "$env:SIDEHUB_SETUP_TOKEN".Trim()
+    if ($token.Length -lt 16) { return }
+    $body = @{
+        tokenPrefix = $token.Substring(0, 16)
+        os          = "windows-$env:PROCESSOR_ARCHITECTURE".ToLowerInvariant()
+    } | ConvertTo-Json -Compress
+    try {
+        Invoke-RestMethod -Method Post -Uri "$SideHubApi/api/agent/install-started" -ContentType "application/json" `
+            -Body $body -TimeoutSec 3 -UseBasicParsing | Out-Null
+    } catch { }
+}
+
 # Check Node.js
 function Test-NodeJs {
     try {
@@ -438,6 +453,7 @@ function Install-SideHubAgent {
 }
 
 try {
+    Send-InstallStarted
     Install-SideHubAgent
 } catch {
     Send-InstallFailureReport
