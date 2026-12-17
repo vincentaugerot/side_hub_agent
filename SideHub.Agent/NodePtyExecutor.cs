@@ -100,10 +100,11 @@ public class NodePtyExecutor : IAsyncDisposable
         }
     }
 
-    public NodePtyExecutor(string workingDirectory)
+    /// <param name="helperPath">The helper to start instead of the installed one (tests).</param>
+    public NodePtyExecutor(string workingDirectory, string? helperPath = null)
     {
         _workingDirectory = workingDirectory;
-        _helperPath = ResolveHelperPath();
+        _helperPath = helperPath ?? ResolveHelperPath();
     }
 
     /// <summary>pty-helper/index.js next to the executable, or one folder up (development).</summary>
@@ -247,7 +248,7 @@ public class NodePtyExecutor : IAsyncDisposable
                 if (_secretMasker is { HasPending: true }
                     && await Task.WhenAny(lineTask, Task.Delay(HeldOutputDelay, ct)) != lineTask)
                 {
-                    await EmitOutputAsync(_secretMasker.Flush());
+                    await EmitOutputAsync(_secretMasker.Flush(), ct);
                 }
                 var line = await lineTask;
                 if (line == null) break;
@@ -273,7 +274,7 @@ public class NodePtyExecutor : IAsyncDisposable
                             var data = root.GetProperty("data").GetString();
                             if (data != null)
                             {
-                                await EmitOutputAsync(_secretMasker?.Process(data) ?? data);
+                                await EmitOutputAsync(_secretMasker?.Process(data) ?? data, ct);
                             }
                             break;
 
@@ -287,7 +288,7 @@ public class NodePtyExecutor : IAsyncDisposable
                             }
                             if (_secretMasker != null)
                             {
-                                await EmitOutputAsync(_secretMasker.Flush());
+                                await EmitOutputAsync(_secretMasker.Flush(), ct);
                             }
                             if (_onExit != null)
                             {
@@ -330,9 +331,9 @@ public class NodePtyExecutor : IAsyncDisposable
                 }
             }
         }
-        catch (OperationCanceledException)
+        // The agent or this terminal is being stopped. Any other cancellation ends the reading of a live terminal: logged.
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || _isStopping)
         {
-            // Expected
         }
         catch (Exception ex)
         {
@@ -340,14 +341,23 @@ public class NodePtyExecutor : IAsyncDisposable
         }
     }
 
-    /// <summary>Output already masked: kept for the replayed history and sent.</summary>
-    private async Task EmitOutputAsync(string data)
+    /// <summary>
+    /// Output already masked: kept for the replayed history and sent. A send that fails (the connection dropped) never
+    /// stops the reading: the terminal would freeze for good, its health check fail and its exit go unseen. An aborted
+    /// socket throws <see cref="OperationCanceledException"/> too: only the agent's own stop is let through.
+    /// </summary>
+    private async Task EmitOutputAsync(string data, CancellationToken ct)
     {
         if (data.Length == 0) return;
         _outputBuffer.Write(data);
-        if (_onOutput != null)
+        if (_onOutput == null) return;
+        try
         {
             await _onOutput(data);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            Console.WriteLine($"[NodePty] Output not sent, kept in the history: {ex.Message}");
         }
     }
 

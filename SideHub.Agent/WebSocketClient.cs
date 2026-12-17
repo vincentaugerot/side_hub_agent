@@ -832,7 +832,8 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
             if (VersionInfo.NoteLoggedOut(cli))
                 await SendConnectedMessageAsync(ct);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        // A socket aborted during the send throws a cancellation too: the run's exit still has to be sent
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             Log($"Login state not reported after PTY {ptySessionId}: {ex.Message}");
         }
@@ -2560,7 +2561,10 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
         }
     }
 
-    /// <summary>Like <see cref="SendAsync{T}"/>, but reports failure instead of dropping or throwing.</summary>
+    /// <summary>
+    /// Like <see cref="SendAsync{T}"/>, but reports failure instead of dropping or throwing. A socket aborted during the
+    /// send throws a cancellation: a failure like another, unless the agent itself is stopping.
+    /// </summary>
     private async Task<bool> TrySendAsync<T>(T message, CancellationToken ct)
     {
         if (_ws?.State != WebSocketState.Open) return false;
@@ -2569,7 +2573,7 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
             await SendAsync(message, ct);
             return _ws?.State == WebSocketState.Open;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             Log($"Send failed: {ex.Message}");
             return false;
@@ -2814,7 +2818,7 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
                     async output =>
                     {
                         _ptyLastOutput[ptySessionId] = DateTime.UtcNow;
-                        await SendAsync(new PtyOutputMessage { Data = output, PtySessionId = ptySessionId }, ct);
+                        await TrySendAsync(new PtyOutputMessage { Data = output, PtySessionId = ptySessionId }, ct);
                     },
                     async exitCode =>
                     {
@@ -2844,7 +2848,7 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
                         if (isRun)
                             await SendRunEndAsync(exited, ct);
                         else
-                            await SendAsync(exited, ct);
+                            await TrySendAsync(exited, ct);
                         HarvestFinalUsage(ptySessionId, "exit");
                         RefreshCliAuthAfterTerminal(afterFailedRun: isRun && exitCode != 0, userTerminal: !isRun, ct);
                     },
@@ -2935,12 +2939,12 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
                 _ptyExecutor = new NodePtyExecutor(effectiveWorkingDirectory);
                 await _ptyExecutor.StartAsync(
                     shellPath,
-                    async output => await SendAsync(new PtyOutputMessage { Data = output }, ct),
+                    output => TrySendAsync(new PtyOutputMessage { Data = output }, ct),
                     async exitCode =>
                     {
                         Log($"PTY exited with code {exitCode}");
                         _currentPtyShell = null;
-                        await SendAsync(new PtyExitedMessage { ExitCode = exitCode }, ct);
+                        await TrySendAsync(new PtyExitedMessage { ExitCode = exitCode }, ct);
                     },
                     columns,
                     rows,
