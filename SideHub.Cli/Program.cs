@@ -62,7 +62,7 @@ if (args.Length < 2 && !isWhoami)
     Console.Error.WriteLine("Usage: sidehub-cli <domain> <action> [options]");
     Console.Error.WriteLine("       sidehub-cli launch [--prompt-env | --prompt-base64 <b64>] <claude|codex|agy|copilot|gemini> [args...]");
     Console.Error.WriteLine("       sidehub-cli whoami [--json]");
-    Console.Error.WriteLine("Domains: cockpit, run, drive, sqlite, table, task, workspace, repository, automation, scheduler, workflow, test, review, approval, queue, outgoing, secret, mcp, okf");
+    Console.Error.WriteLine("Domains: cockpit, run, drive, sqlite, table, task, workspace, repository, automation, campaign, scheduler, workflow, test, review, approval, queue, outgoing, secret, mcp, okf");
     Console.Error.WriteLine("  cockpit now");
     Console.Error.WriteLine("  cockpit usage [--since <30d|date>] [--until <date>] [--by day|workspace|repository|agent|model|user|origin] [--split origin|workspace|provider] [--tz <IANA zone>]");
     Console.Error.WriteLine("  cockpit reliability [--since <7d|date>] [--until <date>]");
@@ -123,6 +123,15 @@ if (args.Length < 2 && !isWhoami)
     Console.Error.WriteLine("  automation schedule update <scheduleId> [--cron] [--description] [--agent] | remove <scheduleId> [--yes]");
     Console.Error.WriteLine("  automation executions <id> [--limit N]");
     Console.Error.WriteLine("  (an automation is a workflow and its schedules are schedulers: the workflow and scheduler commands below act on them too)");
+    Console.Error.WriteLine("  campaign get [--campaign <id>]   (in a step of a campaign's automation, every campaign command finds its campaign without --campaign)");
+    Console.Error.WriteLine("  campaign contacts [--state pending|to-validate|sent|replied|refused|bounced] [--campaign <id>]");
+    Console.Error.WriteLine("  campaign contacts-import <file.json|file.csv|-> [--campaign <id>]   (siren, company, commune, website, email)");
+    Console.Error.WriteLine("  campaign send-request <siren> --message <key> [--list <listId>] [--item <itemId>] [--campaign <id>]   (exit code 0: granted, 3: refused, send nothing)");
+    Console.Error.WriteLine("  campaign note-sent <siren> --message <key> [--campaign <id>]");
+    Console.Error.WriteLine("  campaign note-reply <siren> (--text \"...\" | --text-file <path>) [--intent meeting|later|no] [--month yyyy-MM] [--campaign <id>]");
+    Console.Error.WriteLine("  campaign note-refusal <siren> [--text \"...\"] [--campaign <id>]   (no campaign of the workspace writes to it any more)");
+    Console.Error.WriteLine("  campaign note-bounce|note-error <siren> --message <key> [--text \"...\"] [--campaign <id>]");
+    Console.Error.WriteLine("  campaign note-prepared <siren> [--message <key>] [--campaign <id>]");
     Console.Error.WriteLine("  scheduler list [--active | --paused]");
     Console.Error.WriteLine("  scheduler get <id>");
     Console.Error.WriteLine("  scheduler create --title \"...\" (--prompt \"...\" | --workflow <id>) --cron \"...\" [--agent <id>] [--description \"...\"] [--provider <provider>]");
@@ -222,7 +231,8 @@ var writeActions = new HashSet<string>
     "decide", "peer", "approve", "reject", "request-changes", "tool",
     "add", "remove", "skip", "push",
     "ask", "set", "trigger-add", "trigger-update", "trigger-delete",
-    "archive", "result", "results", "play", "script"
+    "archive", "result", "results", "play", "script",
+    "contacts-import", "send-request", "note-sent", "note-reply", "note-refusal", "note-bounce", "note-error", "note-prepared"
 };
 // `test status` reads an execution, unlike `task status` which changes a task.
 if (pipelineMode == "plan" && writeActions.Contains(action) && (domain, action) is not ("test", "status"))
@@ -298,6 +308,16 @@ try
         ("automation", "delete") => await AutomationCommands.DeleteAsync(client, restArgs, jsonOutput),
         ("automation", "schedule") => await AutomationCommands.ScheduleAsync(client, restArgs, jsonOutput),
         ("automation", "executions") => await AutomationCommands.ExecutionsAsync(client, restArgs, jsonOutput),
+        ("campaign", "get") => await CampaignCommands.GetAsync(client, restArgs, jsonOutput),
+        ("campaign", "contacts") => await CampaignCommands.ContactsAsync(client, restArgs, jsonOutput),
+        ("campaign", "contacts-import") => await CampaignCommands.ImportAsync(client, restArgs, jsonOutput),
+        ("campaign", "send-request") => await CampaignCommands.SendRequestAsync(client, restArgs, jsonOutput),
+        ("campaign", "note-sent") => await CampaignCommands.NoteAsync(client, restArgs, jsonOutput, "sent"),
+        ("campaign", "note-reply") => await CampaignCommands.NoteAsync(client, restArgs, jsonOutput, "reply"),
+        ("campaign", "note-refusal") => await CampaignCommands.NoteAsync(client, restArgs, jsonOutput, "refusal"),
+        ("campaign", "note-bounce") => await CampaignCommands.NoteAsync(client, restArgs, jsonOutput, "bounce"),
+        ("campaign", "note-error") => await CampaignCommands.NoteAsync(client, restArgs, jsonOutput, "error"),
+        ("campaign", "note-prepared") => await CampaignCommands.NoteAsync(client, restArgs, jsonOutput, "prepared"),
         ("scheduler", "list") => await SchedulerCommands.ListAsync(client, restArgs, jsonOutput),
         ("scheduler", "get") => await SchedulerCommands.GetAsync(client, restArgs, jsonOutput),
         ("scheduler", "create") => await SchedulerCommands.CreateAsync(client, restArgs, jsonOutput),

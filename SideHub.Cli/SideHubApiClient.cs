@@ -18,9 +18,13 @@ public class SideHubApiClient : IDisposable
 
     public string? DefaultAgentId { get; }
 
+    /// <summary>The token is the one of a run SideHub launched (a workflow step, a scheduler): it acts for that run only.</summary>
+    public bool IsRunToken { get; }
+
     public SideHubApiClient(string apiUrl, string agentToken, string workspaceId, string? defaultAgentId = null)
     {
         _workspaceId = workspaceId;
+        IsRunToken = agentToken.StartsWith("sh_run_", StringComparison.Ordinal);
         DefaultAgentId = string.IsNullOrWhiteSpace(defaultAgentId) ? null : defaultAgentId;
         // X-Agent-Token goes on every request: redirects are only followed within the API's origin.
         var handler = new SameOriginRedirectHandler(new SocketsHttpHandler { AllowAutoRedirect = false });
@@ -918,6 +922,48 @@ public class SideHubApiClient : IDisposable
     /// <summary><paramref name="action"/>: pause, resume or skip.</summary>
     public Task<JsonElement> ChangeTaskQueueAsync(string agentId, string action) =>
         PostAsync($"api/agents/{agentId}/task-queue/{action}", null);
+
+    // --- Acquisition campaigns: contacts and grants to send ---
+
+    /// <summary>The campaign of the automation this run is a step of: <c>{ id, name, type, status, dailySendCap }</c>.
+    /// A run token only; 404 when the automation belongs to no campaign.</summary>
+    public async Task<JsonElement> GetCampaignOfRunAsync()
+    {
+        var resp = await _http.GetAsync("api/campaigns/of-run");
+        await EnsureSuccessAsync(resp);
+        return await resp.Content.ReadFromJsonAsync<JsonElement>();
+    }
+
+    /// <summary>The campaign as its page reads it (a person's token only).</summary>
+    public async Task<JsonElement> GetCampaignAsync(string campaignId)
+    {
+        var resp = await _http.GetAsync($"api/campaigns/{Uri.EscapeDataString(campaignId)}");
+        await EnsureSuccessAsync(resp);
+        return await resp.Content.ReadFromJsonAsync<JsonElement>();
+    }
+
+    /// <summary>The companies of the campaign, each with where it stands in it (<c>campaigns</c>).</summary>
+    public async Task<JsonElement> GetCampaignContactsAsync(string campaignId)
+    {
+        var resp = await _http.GetAsync($"api/campaigns/{Uri.EscapeDataString(campaignId)}/contacts");
+        await EnsureSuccessAsync(resp);
+        return await resp.Content.ReadFromJsonAsync<JsonElement>();
+    }
+
+    /// <summary>At most 500 companies: <c>{ added, updated, unchanged, refused, errors }</c>.</summary>
+    public Task<JsonElement> ImportCampaignContactsAsync(string campaignId, IReadOnlyList<Commands.CampaignContactRow> contacts) =>
+        PostAsync($"api/campaigns/{Uri.EscapeDataString(campaignId)}/contacts/batch", new { contacts });
+
+    /// <summary>Always answers: <c>{ granted, refusal, message, authorizationId, values, grantedToday, dailyCap }</c>.</summary>
+    public Task<JsonElement> RequestCampaignSendAsync(string campaignId, string siren, string messageKey, string? listId, string? itemId) =>
+        PostAsync($"api/campaigns/{Uri.EscapeDataString(campaignId)}/sends", new { siren, messageKey, listId, itemId });
+
+    /// <summary>What happened to the company in the campaign (<paramref name="kind"/>: prepared, sent, reply, refusal,
+    /// bounce or error); the campaign contact comes back.</summary>
+    public Task<JsonElement> NoteCampaignContactAsync(
+        string campaignId, string siren, string kind, string? messageKey, string? text, string? intent, string? month) =>
+        PostAsync($"api/campaigns/{Uri.EscapeDataString(campaignId)}/contacts/{Uri.EscapeDataString(siren)}/events",
+            new { kind, messageKey, text, intent, month });
 
     // --- Outgoing commits ---
 
