@@ -1,10 +1,12 @@
 import * as pty from 'node-pty';
 import * as readline from 'readline';
-import { readFileSync } from 'fs';
+import { execFileSync } from 'child_process';
+import { readFileSync, readdirSync } from 'fs';
 import { basename } from 'path';
 
 let ptyProcess = null;
 let ptyShell = null;
+let stopping = false;
 
 // Daemon environment variables passed through to PTY sessions. Everything else is dropped:
 // the daemon may have been started from a shell holding secrets (API keys, cloud credentials,
@@ -75,7 +77,7 @@ function handleMessage(line) {
         }
         break;
       case 'stop':
-        stopPty();
+        stopAndExit();
         break;
       case 'ping':
         send({ type: 'pong', id: msg.id, ptyRunning: ptyProcess !== null });
@@ -134,6 +136,8 @@ function startPty(config) {
     ptyShell = shell;
 
     ptyProcess.onData((data) => {
+      // Nobody reads any more once stopping: a full pipe would block the helper before it ends the terminal
+      if (stopping) return;
       send({ type: 'output', data: data });
       scheduleForegroundCheck();
     });
@@ -167,12 +171,85 @@ function windowsShellArgs(shell) {
   return [];
 }
 
-function stopPty() {
+// Closing the terminal only sends SIGHUP to the shell: a CLI ends on its own time, or never, and then keeps its
+// memory for weeks with no terminal. What still runs after STOP_GRACE_MS is killed. The agent waits for the helper
+// (NodePtyExecutor.StopPatience, longer than this) and reads the CLI's final usage 2 s after the stop.
+const STOP_GRACE_MS = 1500;
+const STOP_POLL_MS = 50;
+
+async function stopAndExit() {
+  if (stopping) return;
+  stopping = true;
   stopForegroundWatch();
   if (ptyProcess) {
-    ptyProcess.kill();
-    ptyProcess = null;
+    // Read before the shell dies: the terminal's foreground group is not known afterwards
+    let groups = process.platform === 'win32' ? [] : terminalGroups(ptyProcess.pid);
+    try { ptyProcess.kill(); } catch { /* already gone */ }
+    // A suspended process (Ctrl+Z) only handles its SIGHUP once continued
+    for (const group of groups) {
+      signalGroup(group, 'SIGHUP');
+      signalGroup(group, 'SIGCONT');
+    }
+    const deadline = Date.now() + STOP_GRACE_MS;
+    while ((groups = groups.filter(group => signalGroup(group, 0))).length > 0 && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, STOP_POLL_MS));
+    }
+    for (const group of groups) signalGroup(group, 'SIGKILL');
   }
+  process.exit(0);
+}
+
+/** Whether the group still exists (a signal of 0 only asks). */
+function signalGroup(group, signal) {
+  try {
+    process.kill(-group, signal);
+    return true;
+  } catch (e) {
+    return e.code === 'EPERM';
+  }
+}
+
+/**
+ * The process groups that end with the terminal: the shell's, the foreground one and the suspended ones. A command
+ * left running in the background (`server &`) is not one of them: it gets what the shell does with it, as before.
+ */
+function terminalGroups(shellPid) {
+  const groups = new Set([shellPid]);
+  try {
+    const processes = process.platform === 'linux' ? linuxProcesses() : psProcesses();
+    const shell = processes.find(p => p.pid === shellPid);
+    if (!shell) return [...groups];
+    for (const p of processes) {
+      if (p.terminal === shell.terminal && p.group > 1 && (p.group === shell.foreground || p.state === 'T')) {
+        groups.add(p.group);
+      }
+    }
+  } catch {
+    // Processes not readable: the shell alone, as closing a terminal does
+  }
+  return [...groups];
+}
+
+function linuxProcesses() {
+  const processes = [];
+  for (const entry of readdirSync('/proc')) {
+    if (!/^\d+$/.test(entry)) continue;
+    try {
+      const stat = readFileSync(`/proc/${entry}/stat`, 'utf8');
+      // After the name in parentheses: state ppid pgrp session tty_nr tpgid
+      const [state, , group, , terminal, foreground] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      processes.push({ pid: Number(entry), state, group: Number(group), terminal, foreground: Number(foreground) });
+    } catch { /* ended meanwhile */ }
+  }
+  return processes;
+}
+
+function psProcesses() {
+  const table = execFileSync('/bin/ps', ['-A', '-o', 'pid=,pgid=,tpgid=,stat=,tty='], { encoding: 'utf8', timeout: 1000 });
+  return table.trim().split('\n').map(line => {
+    const [pid, group, foreground, stat, terminal] = line.trim().split(/\s+/);
+    return { pid: Number(pid), group: Number(group), foreground: Number(foreground), state: stat[0], terminal };
+  });
 }
 
 // What runs in the foreground of the terminal: null while the shell waits at its prompt, else the name of the
@@ -246,10 +323,9 @@ function processName(raw) {
 
 rl.on('line', handleMessage);
 
-rl.on('close', () => {
-  stopPty();
-  process.exit(0);
-});
+// The agent is gone (stopped, crashed): its terminals end too. Nothing reads what the helper writes any more.
+process.stdout.on('error', () => {});
+rl.on('close', stopAndExit);
 
 // Signal ready
 send({ type: 'ready' });

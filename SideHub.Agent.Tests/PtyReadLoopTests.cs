@@ -120,6 +120,22 @@ public sealed class PtyReadLoopTests : IDisposable
     }
 
     [Fact]
+    public async Task Stopping_a_terminal_lets_the_helper_end_its_processes()
+    {
+        // The helper gives the CLI 1.5 s before it kills it: cut short, the CLI would outlive its terminal
+        var ended = Path.Combine(_directory, "ended");
+        var helper = Path.Combine(_directory, "slow-helper.cjs");
+        File.WriteAllText(helper, FakeHelper.Replace("if (message.type === 'stop') process.exit(0);",
+            $"if (message.type === 'stop') setTimeout(() => {{ require('fs').writeFileSync({System.Text.Json.JsonSerializer.Serialize(ended)}, ''); process.exit(0); }}, 1600);"));
+        var executor = new NodePtyExecutor(_directory, helper);
+        await executor.StartAsync("sh", _ => Task.CompletedTask, _ => Task.CompletedTask);
+
+        await executor.DisposeAsync();
+
+        Assert.True(File.Exists(ended));
+    }
+
+    [Fact]
     public async Task Stopping_the_agent_during_a_send_ends_the_reading_quietly()
     {
         using var stop = new CancellationTokenSource();

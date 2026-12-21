@@ -3780,11 +3780,12 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
         await Task.WhenAll(_ptyBrowsers.Keys.ToList().Select(CloseBrowserAsync));
 
         // Dispose multi-PTY sessions
-        foreach (var (sid, session) in _ptySessions)
+        // Together: each one may give its CLI a moment to end, and the updater only waits 25 s for the agent
+        await Task.WhenAll(_ptySessions.Select(async entry =>
         {
-            try { await session.Executor.DisposeAsync(); } catch { }
-            CleanupNotifyFifo(sid);
-        }
+            try { await entry.Value.Executor.DisposeAsync(); } catch { }
+            CleanupNotifyFifo(entry.Key);
+        }));
         _ptySessions.Clear();
         _ptyLastActivity.Clear();
         _ptyLastOutput.Clear();

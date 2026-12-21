@@ -31,6 +31,10 @@ public class NodePtyExecutor : IAsyncDisposable
     /// waits for the next chunk before it is released anyway, so a quiet terminal is not left stale.</summary>
     private static readonly TimeSpan HeldOutputDelay = TimeSpan.FromMilliseconds(250);
 
+    /// <summary>How long a stop waits for the helper, which ends the terminal's processes itself: longer than its
+    /// <c>STOP_GRACE_MS</c>, after which it kills what is left.</summary>
+    private static readonly TimeSpan StopPatience = TimeSpan.FromSeconds(3);
+
     public bool IsRunning
     {
         get
@@ -398,17 +402,24 @@ public class NodePtyExecutor : IAsyncDisposable
                 var cmd = new { type = "stop" };
                 await SendCommandAsync(cmd, CancellationToken.None);
 
-                // Give it time to clean up
-                await Task.Delay(200);
-
-                if (!_nodeProcess.HasExited)
-                {
-                    _nodeProcess.Kill(true);
-                }
+                using var patience = new CancellationTokenSource(StopPatience);
+                await _nodeProcess.WaitForExitAsync(patience.Token);
             }
             catch
             {
-                // Ignore errors during stop
+                // Stuck or already gone: killed below
+            }
+
+            try
+            {
+                // Never the whole tree on Linux and macOS: .NET suspends each process before killing it, and a CLI whose
+                // parent died meanwhile stayed suspended for good, with its memory. The helper gone, its terminal closes.
+                if (!_nodeProcess.HasExited)
+                    _nodeProcess.Kill(entireProcessTree: OperatingSystem.IsWindows());
+            }
+            catch
+            {
+                // Already gone
             }
 
             _nodeProcess.Dispose();
