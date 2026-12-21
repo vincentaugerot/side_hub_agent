@@ -386,6 +386,29 @@ public class SideHubApiClient : IDisposable
         return await resp.Content.ReadFromJsonAsync<JsonElement>();
     }
 
+    // --- Other workspaces of the user ---
+
+    /// <summary>
+    /// The user's other workspaces that accept tasks from this terminal:
+    /// <c>[{ id, name, canQueue, repositories: [{ id, name }], agents: [{ id, name, repositoryId, online }] }]</c>.
+    /// </summary>
+    public async Task<JsonElement> GetOtherWorkspacesAsync()
+    {
+        var resp = await _http.GetAsync("api/agent/other-workspaces");
+        await EnsureSuccessAsync(resp);
+        return await resp.Content.ReadFromJsonAsync<JsonElement>();
+    }
+
+    /// <summary>
+    /// Creates a task there, and queues it on an agent when <paramref name="queue"/> is set:
+    /// <c>{ taskId, title, workspaceId, workspaceName, queuedOn, queueError }</c>.
+    /// </summary>
+    public Task<JsonElement> CreateTaskInOtherWorkspaceAsync(
+        string workspaceId, string title, string? description, string? type, string? repository,
+        bool queue, string? agent, string? cli, bool commit) =>
+        PostAsync($"api/agent/other-workspaces/{workspaceId}/tasks",
+            new { title, description, type, repository, queue, agent, cli, commit });
+
     public async Task<JsonElement> AddCommentAsync(string taskId, string text)
     {
         var body = new { text };

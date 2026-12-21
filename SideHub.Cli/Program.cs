@@ -62,7 +62,7 @@ if (args.Length < 2 && !isWhoami)
     Console.Error.WriteLine("Usage: sidehub-cli <domain> <action> [options]");
     Console.Error.WriteLine("       sidehub-cli launch [--prompt-env | --prompt-base64 <b64>] <claude|codex|agy|copilot|gemini> [args...]");
     Console.Error.WriteLine("       sidehub-cli whoami [--json]");
-    Console.Error.WriteLine("Domains: cockpit, run, drive, sqlite, table, task, repository, automation, scheduler, workflow, test, review, approval, queue, outgoing, secret, mcp, okf");
+    Console.Error.WriteLine("Domains: cockpit, run, drive, sqlite, table, task, workspace, repository, automation, scheduler, workflow, test, review, approval, queue, outgoing, secret, mcp, okf");
     Console.Error.WriteLine("  cockpit now");
     Console.Error.WriteLine("  cockpit usage [--since <30d|date>] [--until <date>] [--by day|workspace|repository|agent|model|user|origin] [--split origin|workspace|provider] [--tz <IANA zone>]");
     Console.Error.WriteLine("  cockpit reliability [--since <7d|date>] [--until <date>]");
@@ -97,6 +97,7 @@ if (args.Length < 2 && !isWhoami)
     Console.Error.WriteLine("  task list [--status <status>]");
     Console.Error.WriteLine("  task get <taskId>");
     Console.Error.WriteLine("  task create --title \"...\" [--description \"...\"] [--type <type>] [--repository <id|name>]");
+    Console.Error.WriteLine("  task create ... --workspace <id|name> [--queue [--agent <id|name>] [--cli claude|codex|agy|copilot|gemini] [--no-commit]]   (another workspace of the user)");
     Console.Error.WriteLine("  task update <taskId> [--title \"...\"] [--description \"...\"] [--type <type>] [--repository <id|name>]");
     Console.Error.WriteLine("  task delete <taskId> [--yes]");
     Console.Error.WriteLine("  task status <taskId> --status <status>");
@@ -107,6 +108,7 @@ if (args.Length < 2 && !isWhoami)
     Console.Error.WriteLine("  task drive-link-add <taskId> --item <driveItemId>");
     Console.Error.WriteLine("  task drive-link-remove <taskId> --item <driveItemId>");
     Console.Error.WriteLine("  task search --query \"...\" [--status <s>] [--type <t>]");
+    Console.Error.WriteLine("  workspace list   (the user's other workspaces that accept tasks from this terminal)");
     Console.Error.WriteLine("  repository list");
     Console.Error.WriteLine("  repository ask <repository id|name> \"question\" [--no-wait] [--timeout <minutes>]");
     Console.Error.WriteLine("  repository question <questionId>");
@@ -282,6 +284,7 @@ try
         ("task", "drive-link-add") => await TaskCommands.DriveLinkAddAsync(client, restArgs, jsonOutput),
         ("task", "drive-link-remove") => await TaskCommands.DriveLinkRemoveAsync(client, restArgs, jsonOutput),
         ("task", "search") => await TaskCommands.SearchAsync(client, restArgs, jsonOutput),
+        ("workspace", "list") => await WorkspaceCommands.ListAsync(client, jsonOutput),
         ("repository", "list") => await RepositoryCommands.ListAsync(client, jsonOutput),
         ("repository", "ask") => await RepositoryCommands.AskAsync(client, restArgs, jsonOutput),
         ("repository", "question") => await RepositoryCommands.QuestionAsync(client, restArgs, jsonOutput),

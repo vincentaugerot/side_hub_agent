@@ -37,14 +37,32 @@ public static class TaskCommands
 
     public static async Task<int> CreateAsync(SideHubApiClient client, string[] args, bool json)
     {
-        var title = GetOption(args, "--title");
-        var description = GetOption(args, "--description");
-        var type = GetOption(args, "--type");
-        var repository = GetOption(args, "--repository");
+        const string usage = "Usage: sidehub-cli task create --title \"...\" [--description \"...\"] [--type <type>] [--repository <id|name>]\n"
+            + "       ... --workspace <id|name> [--queue [--agent <id|name>] [--cli claude|codex|agy|copilot|gemini] [--no-commit]]"
+            + "   (another workspace of the user, see `workspace list`)";
+        // Strict: a mistyped --workspace must never create the task in this workspace instead
+        if (CommandArgs.Parse(args, ["--title", "--description", "--type", "--repository", "--workspace", "--agent", "--cli"],
+                "--queue", "--no-commit") is not { } options)
+        {
+            Console.Error.WriteLine(usage);
+            return 1;
+        }
+        var title = options.Get("--title");
+        var description = options.Get("--description");
+        var type = options.Get("--type");
+        var repository = options.Get("--repository");
 
         if (string.IsNullOrEmpty(title))
         {
-            Console.Error.WriteLine("Usage: sidehub-cli task create --title \"...\" [--description \"...\"] [--type <type>] [--repository <id|name>]");
+            Console.Error.WriteLine(usage);
+            return 1;
+        }
+
+        if (args[^1] == "--workspace" || options.Get("--workspace") is not null)
+            return await CreateInOtherWorkspaceAsync(client, options, title, usage, json);
+        if (options.Has("--queue") || options.Has("--no-commit") || options.Get("--agent") is not null || options.Get("--cli") is not null)
+        {
+            Console.Error.WriteLine("--queue, --agent, --cli and --no-commit go with --workspace. In this workspace: create the task, then `sidehub-cli queue add <taskId>`.");
             return 1;
         }
 
@@ -60,6 +78,41 @@ public static class TaskCommands
         var id = result.TryGetProperty("id", out var i) ? i.GetString() : "";
         Console.WriteLine($"Created task: {id}");
         return 0;
+    }
+
+    /// <summary>
+    /// The task goes to another workspace of the user, whose settings accept it, and to an agent's queue there with
+    /// <c>--queue</c>. Exit code 1 when the task is created but not queued: it must not be created again.
+    /// </summary>
+    private static async Task<int> CreateInOtherWorkspaceAsync(
+        SideHubApiClient client, CommandArgs options, string title, string usage, bool json)
+    {
+        var queue = options.Has("--queue");
+        if (string.IsNullOrWhiteSpace(options.Get("--workspace"))
+            || (!queue && (options.Has("--no-commit") || options.Get("--agent") is not null || options.Get("--cli") is not null)))
+        {
+            Console.Error.WriteLine(usage);
+            return 1;
+        }
+
+        if (await WorkspaceCommands.FindAsync(client, options.Get("--workspace")!) is not { } workspaceId)
+            return 1;
+
+        var result = await client.CreateTaskInOtherWorkspaceAsync(
+            workspaceId, title, options.Get("--description"), options.Get("--type"), options.Get("--repository"),
+            queue, options.Get("--agent"), options.Get("--cli"), commit: !options.Has("--no-commit"));
+
+        string? Text(string name) => result.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        if (json)
+            Console.WriteLine(SideHubApiClient.Serialize(result));
+        else
+            Console.WriteLine($"Created task {Text("taskId")} in {Text("workspaceName")}"
+                + (Text("queuedOn") is { } agent ? $", queued on {agent}." : "."));
+
+        if (Text("queueError") is not { } error)
+            return 0;
+        Console.Error.WriteLine($"The task is created but not queued, do not create it again: {error}");
+        return 1;
     }
 
     public static async Task<int> CommentAsync(SideHubApiClient client, string[] args, string? envTaskId, bool json)
