@@ -590,7 +590,7 @@ public static class DriveCommands
 
         if (string.IsNullOrEmpty(pageId))
         {
-            Console.Error.WriteLine("Usage: sidehub-cli drive update <pageId> [--title \"...\"] [--content \"...\" | --file <path>]");
+            Console.Error.WriteLine("Usage: sidehub-cli drive update <pageId|fileId> [--title \"...\"] [--content \"...\" | --file <path>]");
             return 1;
         }
 
@@ -601,6 +601,15 @@ public static class DriveCommands
                 Console.Error.WriteLine("Error: use either --content or --file, not both");
                 return 1;
             }
+            if (!File.Exists(filePath))
+            {
+                Console.Error.WriteLine($"Error: file not found: {filePath}");
+                return 1;
+            }
+            var item = await client.GetDriveItemAsync(pageId);
+            if (DriveTree.Str(item, "type") == "file")
+                return await ReplaceFileAsync(client, pageId, item, filePath, title, json);
+
             var fileContent = TryReadFile(filePath);
             if (fileContent is null) return 1;
             content = fileContent;
@@ -623,6 +632,26 @@ public static class DriveCommands
         }
 
         Console.WriteLine($"Updated page: {pageId}");
+        return 0;
+    }
+
+    /// <summary>`drive update --file` on a file (HTML, image, PDF...): its content is replaced, its id and link stay.</summary>
+    private static async Task<int> ReplaceFileAsync(SideHubApiClient client, string id, JsonElement item, string localPath, string? title, bool json)
+    {
+        if (IsJsonFile(DriveTree.Str(item, "mimeType"), DriveTree.Str(item, "fileName")))
+        {
+            if (TryReadFile(localPath) is not { } content) return 1;
+            await client.ReplaceDriveJsonAsync(id, content);
+        }
+        else
+        {
+            await client.ReplaceDriveFileAsync(id, localPath);
+        }
+
+        if (title is not null) await client.UpdateDriveItemAsync(id, title, content: null);
+
+        if (json) Console.WriteLine(SideHubApiClient.Serialize(await client.GetDriveItemAsync(id)));
+        else Console.WriteLine($"Replaced file: {id}");
         return 0;
     }
 

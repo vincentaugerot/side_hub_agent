@@ -146,6 +146,19 @@ public class SideHubApiClient : IDisposable
         return await resp.Content.ReadFromJsonAsync<JsonElement>();
     }
 
+    /// <summary>New content for a Drive file, in place: same id, same link.</summary>
+    public async Task ReplaceDriveFileAsync(string itemId, string localPath)
+    {
+        using var content = new MultipartFormDataContent();
+        await using var fs = File.OpenRead(localPath);
+        var fileContent = new StreamContent(fs);
+        fileContent.Headers.ContentType = new MediaTypeHeaderValue(GuessMimeType(localPath));
+        content.Add(fileContent, "file", Path.GetFileName(localPath));
+
+        var resp = await _http.PutAsync($"api/drive/{itemId}/file", content);
+        await EnsureSuccessAsync(resp);
+    }
+
     /// <summary>A folder (or the whole workspace when null) as a zipped OKF bundle.</summary>
     public async Task<byte[]> ExportOkfBundleAsync(string? folderId)
     {
