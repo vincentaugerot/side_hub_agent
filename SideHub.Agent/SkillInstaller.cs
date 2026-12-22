@@ -26,6 +26,10 @@ public static class SkillInstaller
     /// <summary>Most drive items listed in the skill files; the rest is reachable with `drive list`.</summary>
     public const int MaxIndexEntries = 200;
 
+    /// <summary>Items listed per folder: one folder of hundreds of screenshots must not push the pages after it out of
+    /// the index.</summary>
+    public const int MaxFolderEntries = 20;
+
     /// <summary>How a later step reads a value returned with <c>step-complete --value score=...</c> (kept out of the raw string: braces).</summary>
     private const string StepOutputPlaceholder = "{{steps.<step>.outputs.score}}";
 
@@ -122,7 +126,7 @@ steps:
   - title: Log in with it
     when: I log in with that address and password
     then:
-      - the URL is /cockpit, not the login page
+      - the Tasks page opens, not the login page
 data: qa+<execution>@test.example.com
 cleanup: delete the account
 ```
@@ -177,17 +181,17 @@ test('logs in', async ({ page }) => {
     await page.goto(process.env.SIDEHUB_TEST_URL + '/login');
     await expect(page.getByRole('button', { name: 'Log in' })).toBeVisible();
   });
-  await test.step('I log in with the address of the account and land on the cockpit', async () => {
+  await test.step('I log in with the address of the account and land on the Tasks page', async () => {
     await page.getByLabel('Email').fill(process.env.SIDEHUB_TEST_VALUE_ACCOUNT_EMAIL!);
     await page.getByLabel('Password').fill(process.env.QA_PASSWORD!);
     await page.getByRole('button', { name: 'Log in' }).click();
-    await expect(page).toHaveURL(/\/cockpit$/);
+    await expect(page).toHaveURL(/\/tasks$/);
   });
 });
 ```
 
 Writing a scripted test:
-- Each `test.step` at the top level of the Playwright test is a step of the test, in order. Its title is what people read on the Tests page instead of the code: a full sentence, in the language of the test, that says what the step does and what it proves ("I log in with the address of the account and land on the cockpit"), never "step 1" or "login".
+- Each `test.step` at the top level of the Playwright test is a step of the test, in order. Its title is what people read on the Tests page instead of the code: a full sentence, in the language of the test, that says what the step does and what it proves ("I log in with the address of the account and land on the Tasks page"), never "step 1" or "login".
 - Assert nothing outside a `test.step`: SideHub reads the result of each step in its `test.step`. A `test.step` renamed, added or removed changes the steps of the test at its next execution, and SideHub says that they changed: keep each title true to what its step asserts.
 - File and grep name exactly one Playwright test: with several, or none, the test is inconclusive. The grep is a text of its title (its `describe` titles, then its own): never anchor it with `^`, Playwright reads it after the project and the file.
 - The address of the application is in `SIDEHUB_TEST_URL`: read it there, never hard-code it (on a local environment it is the application the agent started). The secrets of the environment (`QA_PASSWORD`) are environment variables.
@@ -478,7 +482,8 @@ report it with `sidehub-cli workflow step-fail "<reason>"`.
     public static string BuildDriveIndex(JsonElement items)
     {
         var lines = new List<string>();
-        var total = CollectPageTitles(items, lines, depth: 0);
+        var listed = 0;
+        var total = CollectPageTitles(items, lines, depth: 0, shown: true, ref listed);
         if (total == 0)
             return "No pages currently in the workspace drive.\n";
 
@@ -489,39 +494,50 @@ report it with `sidehub-cli workflow step-fail "<reason>"`.
         foreach (var line in lines)
             sb.Append(line).Append('\n');
         sb.Append("```\n");
-        if (total > lines.Count)
-            sb.Append($"\n{total - lines.Count} more item(s) not listed; use `sidehub-cli drive list` to see them.\n");
+        if (total > listed)
+            sb.Append($"\n{total - listed} more item(s) not listed; use `sidehub-cli drive list` to see them.\n");
         sb.Append("\nUse `sidehub-cli drive read <id>` to load any page you need.\n");
         return sb.ToString();
     }
 
-    /// <summary>Appends one line per drive item (up to <see cref="MaxIndexEntries"/>) and returns
-    /// the total number of items in the tree.</summary>
-    private static int CollectPageTitles(JsonElement items, List<string> lines, int depth)
+    /// <summary>Appends one line per drive item, up to <see cref="MaxIndexEntries"/> in all and
+    /// <see cref="MaxFolderEntries"/> in a folder, and returns the total number of items in the tree.</summary>
+    private static int CollectPageTitles(JsonElement items, List<string> lines, int depth, bool shown, ref int listed)
     {
         if (items.ValueKind != JsonValueKind.Array)
             return 0;
 
+        var indent = new string(' ', Math.Min(depth, 10) * 2);
         var total = 0;
+        var position = 0;
         foreach (var item in items.EnumerateArray())
         {
             if (item.ValueKind != JsonValueKind.Object)
                 continue;
 
             total++;
-            if (lines.Count < MaxIndexEntries)
+            position++;
+            var itemShown = shown && listed < MaxIndexEntries && (depth == 0 || position <= MaxFolderEntries);
+            if (itemShown)
             {
-                var indent = new string(' ', Math.Min(depth, 10) * 2);
                 var title = SanitizeTitle(GetString(item, "title"));
                 if (GetString(item, "type") == "folder")
+                {
                     lines.Add($"{indent}[folder] \"{title}\"/");
+                    listed++;
+                }
                 else if (SanitizeId(GetString(item, "id")) is { Length: > 0 } id)
+                {
                     lines.Add($"{indent}{id}  \"{title}\"{OkfSuffix(item)}");
+                    listed++;
+                }
             }
 
             if (item.TryGetProperty("children", out var children))
-                total += CollectPageTitles(children, lines, depth + 1);
+                total += CollectPageTitles(children, lines, depth + 1, itemShown, ref listed);
         }
+        if (shown && depth > 0 && position > MaxFolderEntries && listed < MaxIndexEntries)
+            lines.Add($"{indent}({position - MaxFolderEntries} more in this folder)");
         return total;
     }
 

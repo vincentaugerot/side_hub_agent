@@ -93,6 +93,26 @@ public class SkillInstallerTests : IDisposable
     }
 
     [Fact]
+    public void Drive_index_lists_the_first_items_of_a_large_folder_and_what_follows_it()
+    {
+        var items = JsonSerializer.SerializeToElement(new object[]
+        {
+            new { id = "f1", type = "folder", title = "Captures", children = Enumerable.Range(0, SkillInstaller.MaxIndexEntries + 50)
+                .Select(i => new { id = $"c{i}", type = "page", title = $"Capture {i}" }) },
+            new { id = "after", type = "page", title = "Release guide" },
+        });
+
+        var index = SkillInstaller.BuildDriveIndex(items);
+
+        Assert.Contains($"  c{SkillInstaller.MaxFolderEntries - 1}  ", index);
+        Assert.DoesNotContain($"c{SkillInstaller.MaxFolderEntries}  ", index);
+        var hidden = SkillInstaller.MaxIndexEntries + 50 - SkillInstaller.MaxFolderEntries;
+        Assert.Contains($"  ({hidden} more in this folder)\n", index);
+        Assert.Contains("after  \"Release guide\"\n", index);
+        Assert.Contains($"\n{hidden} more item(s) not listed", index);
+    }
+
+    [Fact]
     public async Task Outside_a_git_repository_skill_files_are_written()
     {
         await SkillInstaller.EnsureSkillFilesAsync(_repo, ApiUrl, "token", "ws", _logs.Add);
