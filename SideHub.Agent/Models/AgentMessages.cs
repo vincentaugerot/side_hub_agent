@@ -71,6 +71,10 @@ public class AgentConnectedMessage
     [JsonPropertyName("installId")]
     public string? InstallId { get; init; }
 
+    /// <summary>The name of the machine: SideHub lists the updates per machine.</summary>
+    [JsonPropertyName("machineName")]
+    public string? MachineName { get; init; }
+
     /// <summary>"linux", "macos" or "windows".</summary>
     [JsonPropertyName("os")]
     public string? Os { get; init; }

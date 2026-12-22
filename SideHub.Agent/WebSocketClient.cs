@@ -1741,6 +1741,7 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
             CliAccountKeys = VersionInfo.CachedCliAccountKeys,
             DefaultBranch = await ReadDefaultBranchAsync(),
             InstallId = SelfUpdate.InstallId(SelfUpdate.Support.InstallDirectory ?? Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory)),
+            MachineName = Environment.MachineName,
             Os = SelfUpdate.Os,
             Arch = SelfUpdate.Arch,
             SelfUpdate = (_updates?.Support ?? SelfUpdate.Support).Message(),
