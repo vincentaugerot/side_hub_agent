@@ -51,6 +51,8 @@ public sealed class WorkReviewTracker
     private readonly Action<string> _log;
     // The round going on in each terminal.
     private readonly ConcurrentDictionary<string, OpenRound> _open = new();
+    /// <summary>Why the open round of a terminal cannot show its changes (<see cref="SetFailure"/>).</summary>
+    private readonly ConcurrentDictionary<string, string> _failures = new();
     // CLI sessions started in each terminal (cliSessionId → provider), in order: the last one is the round's CLI.
     private readonly ConcurrentDictionary<string, List<KeyValuePair<string, string>>> _cliSessions = new();
     // The photo a round asked from each terminal starts from (doc 63): taken when its first CLI starts, then moved to the
@@ -340,6 +342,16 @@ public sealed class WorkReviewTracker
         }
     }
 
+    /// <summary>The terminal's round will end with <paramref name="error"/> (<see cref="ReviewErrors"/>) rather than with its
+    /// changes; null when it may end as usual.</summary>
+    public void SetFailure(string ptySessionId, string? error)
+    {
+        if (error is null)
+            _failures.TryRemove(ptySessionId, out _);
+        else
+            _failures[ptySessionId] = error;
+    }
+
     /// <param name="dropIfEmpty">A round that changed nothing is taken out of the review instead of being reported.</param>
     /// <returns>Null when no round of <paramref name="kind"/> was going on in the terminal.</returns>
     private async Task<EndResult?> EndRoundCoreAsync(string ptySessionId, string trigger, string? kind, bool dropIfEmpty, CancellationToken ct)
@@ -359,6 +371,9 @@ public sealed class WorkReviewTracker
 
             round.EndedAt = DateTimeOffset.UtcNow;
             round.Overlapping |= open.OtherCliBusy;
+            // The folder does not hold the round's work: its photo would say that nothing was done.
+            if (_failures.TryRemove(ptySessionId, out var failure))
+                round.Error ??= failure;
             IReadOnlyList<ReviewFileChange> files = [];
             IReadOnlyList<ReviewCommit> commits = [];
             if (round.Error is null)

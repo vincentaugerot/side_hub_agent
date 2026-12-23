@@ -325,6 +325,8 @@ public static class ReviewErrors
     public const string Interrupted = "interrupted";
     /// <summary>The agent could not follow the round (an error of its own, see its log).</summary>
     public const string Failed = "failed";
+    /// <summary>The commits of the round's sandbox could not be added to the queue's branch: they are kept on the machine.</summary>
+    public const string SandboxNotReturned = "sandbox-not-returned";
     /// <summary>A round asked from a terminal: nothing changed since its base (round-end).</summary>
     public const string NoChanges = "no-changes";
     /// <summary>A round asked from a terminal that has no base: no CLI started in it since the agent runs (round-end).</summary>

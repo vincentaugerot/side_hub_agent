@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using SideHub.Agent.Sandbox;
 
 namespace SideHub.Agent.Models;
 
@@ -100,6 +101,11 @@ public class AgentConnectedMessage
     /// </summary>
     [JsonPropertyName("resumedFromSleepAt")]
     public DateTime? ResumedFromSleepAt { get; init; }
+
+    /// <summary>Whether this machine can start a sandbox, why not, and the CLIs logged in there. Null while not probed yet;
+    /// sent again when it changes.</summary>
+    [JsonPropertyName("sandbox")]
+    public SandboxState? Sandbox { get; init; }
 }
 
 public class SelfUpdateInfo

@@ -9,7 +9,8 @@ files on the machine where the agent runs, as the OS user that started the agent
 > **A compromised backend, or anyone who holds a valid backend session for your workspace,
 > can run arbitrary code on the agent's machine.**
 
-This is by design, not a bug. The agent is not a sandbox, and none of the restrictions below
+This is by design, not a bug. The agent is not a sandbox (a task may ask for one, see
+[Sandboxed tasks](#sandboxed-tasks)), and none of the restrictions below
 change that: a backend that can type into a shell (`pty.input`) can do anything that user can
 do. Treat the agent like an SSH key handed to the SideHub backend.
 
@@ -106,6 +107,30 @@ silently do. They are not a security boundary against a compromised backend.
   it. SideHub bounds what the token can do: it acts on its own agent only, and never drives or
   reads terminals (exec, terminal input and output are reserved to users).
 - Network egress from the shells and CLIs the agent runs.
+
+## Sandboxed tasks
+
+A queued task can run Claude Code in a Docker container of the machine (Linux). This bounds what the
+**session** can reach, such as a prompt injection or a harmful dependency. It does not bound the backend, which can still
+open a normal terminal.
+
+- **What the container sees**: a standalone clone of the queue's branch, a home of its own and the terminal's
+  notification FIFO. Not the working directory, the machine's home, its CLI logins or `docker.sock`.
+- **Rights**: never `--privileged`; no capability, `no-new-privileges`, a user that is not root, limits on memory and
+  processes.
+- **Network**: Internet and the SideHub API. The machine's own addresses, private networks, link-local (cloud
+  metadata) and IPv6 are closed by nftables rules set in the container's network namespace before the session starts, by a
+  throwaway container; the machine's firewall is not changed.
+- **Login**: the user logs in once, in the sandbox. The machine's login is never copied, and the sandbox's never sent
+  to SideHub. It is kept in `~/.sidehub/sandboxes/<agentId>/claude` and shared by the sandboxes of that agent.
+- **Commits**: read from the clone by a throwaway container without network, then merged in the queue's branch with git
+  hooks disabled. Review them before you run them: code that comes back runs with your rights.
+- **Refusals**: a sandbox that cannot start (Docker missing, not logged in, network not closed…) is refused, never
+  replaced by a normal launch, and a terminal born in a sandbox only starts again in one.
+
+It does not stop a tricked session from sending out what it sees: the code, the sandbox's own login, the workspace secrets
+and the token given to its terminal. A container shares the machine's kernel: it is not a virtual machine. Access to Docker
+gives the agent's user the equivalent of root on the machine.
 
 ## Hardening options (`agent.json`)
 

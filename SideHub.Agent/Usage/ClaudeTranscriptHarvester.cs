@@ -16,7 +16,8 @@ namespace SideHub.Agent.Usage;
 /// with its largest counters. Slightly below <c>/cost</c>, which the exit report then replaces.</item>
 /// </list>
 /// </summary>
-public sealed class ClaudeTranscriptHarvester(string projectsRoot) : IUsageHarvester, ICliSessionUsageHarvester, IFinalMessageReader
+/// <param name="projectsRoots">Where Claude Code keeps its conversations: on this machine, and in the agent's sandboxes.</param>
+public sealed class ClaudeTranscriptHarvester(params string[] projectsRoots) : IUsageHarvester, ICliSessionUsageHarvester, IFinalMessageReader
 {
     public const string SourceName = "claude-transcript";
 
@@ -126,6 +127,11 @@ public sealed class ClaudeTranscriptHarvester(string projectsRoot) : IUsageHarve
     private string? FindSessionFile(string cwd, string cliSessionId)
     {
         var fileName = cliSessionId + ".jsonl";
+        return projectsRoots.Select(root => FindSessionFile(root, cwd, fileName)).FirstOrDefault(file => file is not null);
+    }
+
+    private static string? FindSessionFile(string projectsRoot, string cwd, string fileName)
+    {
         var expected = Path.Combine(ClaudeProjectPaths.ProjectDirectory(projectsRoot, cwd), fileName);
         if (File.Exists(expected))
             return expected;

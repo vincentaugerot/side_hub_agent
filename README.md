@@ -482,7 +482,7 @@ that file and removes it from the config.
 
 **The agent runs whatever the SideHub backend asks for**: it opens terminals and types into them, runs
 commands and writes files as the OS user that started it. A compromised backend means code execution on
-the agent's machine: the agent is not a sandbox.
+the agent's machine: the agent is not a sandbox, but a queued task can run in one (Linux, Docker, Claude Code: see `SECURITY.md`).
 
 What the agent enforces:
 

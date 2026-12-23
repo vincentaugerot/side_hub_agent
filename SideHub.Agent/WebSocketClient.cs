@@ -9,6 +9,7 @@ using System.Text.Json;
 using SideHub.Agent.Models;
 using SideHub.Agent.Outgoing;
 using SideHub.Agent.Review;
+using SideHub.Agent.Sandbox;
 using SideHub.Agent.Testing;
 using SideHub.Agent.Update;
 using SideHub.Agent.Usage;
@@ -120,6 +121,8 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
     private readonly PeerReviewCheckout _peerReviews;
     // Where the tasks of the queue run (doc 71), out of the folder the user works in.
     private readonly QueueWorktree _queueWorktree;
+    // The tasks launched in a container of this machine instead of a shell of its own.
+    private readonly SandboxHost _sandboxes;
     private readonly TaskWorktrees _taskWorktrees;
     /// <summary>The runs working in a task's worktree, by PTY: released when they end (their branch is freed).</summary>
     private readonly ConcurrentDictionary<string, (string Path, string? RunId)> _ptyTaskWorktrees = new();
@@ -133,6 +136,7 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
     private Timer? _cliSessionUsageTimer;
     // agent.connected.supervised as last sent: `service install --all` restarts no agent, so it is checked again
     private Timer? _rebootCheckTimer;
+    private Timer? _sandboxCheckTimer;
     private bool? _reportedSupervised;
     private static readonly TimeSpan RebootCheckInterval = TimeSpan.FromMinutes(2);
     // Agent-owned 0700 folder holding the notification FIFOs (see NotifyFifo).
@@ -184,12 +188,15 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
             WriteIndented = false
         };
         EnsureCliWrappersExecutable();
+        _fifoAgentKey = config.AgentId ?? "default";
+        _queueWorktree = new QueueWorktree(_fifoAgentKey, Log);
+        _sandboxes = new SandboxHost(_fifoAgentKey, _queueWorktree, () => DeriveApiUrl(_config.SidehubUrl!), Log);
 
         var harvesters = new Dictionary<string, IUsageHarvester>();
         var sessionHarvesters = new Dictionary<string, ICliSessionUsageHarvester>();
         if (ClaudeProjectPaths.ProjectsRoot() is { } claudeProjects)
         {
-            var claude = new ClaudeTranscriptHarvester(claudeProjects);
+            var claude = new ClaudeTranscriptHarvester(claudeProjects, _sandboxes.ClaudeProjects);
             harvesters["claude"] = claude;
             sessionHarvesters["claude"] = claude;
         }
@@ -213,7 +220,6 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
         // the backend only accepts a run's usage from the agent it was launched on.
         var runDir = runDirectory ?? Path.Combine(workingDirectory, ".sidehub", "run");
         var pendingDirectory = Path.Combine(runDir, "pending-usage", config.AgentId ?? "default");
-        _fifoAgentKey = config.AgentId ?? "default";
         _fifoDirectory = Path.Combine(runDir, "fifo", _fifoAgentKey);
         _runAnswers = new RunAnswerFiles(Path.Combine(runDir, "answers", _fifoAgentKey));
         // No PTY outlives the agent: the secrets files a crash left behind are deleted now.
@@ -229,7 +235,6 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
         _testCaptures = new TestRunCaptures(Path.Combine(runDir, "tests"),
             new PendingRunCapturesStore(Path.Combine(pendingDirectory, "captures")), TrySendAsync, ReadSeenImages, Log);
         _peerReviews = new PeerReviewCheckout(_fifoAgentKey, _reviews, Log);
-        _queueWorktree = new QueueWorktree(_fifoAgentKey, Log);
         _taskWorktrees = new TaskWorktrees(_fifoAgentKey, Log);
         // The queue's work is pushed from its worktree once there is one; before, from the agent's folder.
         _outgoing = new OutgoingCommitsReporter(
@@ -611,6 +616,7 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
                     _cliStates.TaskDone(ptySessionId);
                     RunInBackground("review.changes", async () =>
                     {
+                        await BringBackSandboxAsync(ptySessionId);
                         if (_reviews.HasOpenRound(ptySessionId))
                             await _reviews.EndRoundAsync(ptySessionId, "task-done", ReviewKinds.Task, CancellationToken.None);
                         await _outgoing.RefreshAsync(CancellationToken.None);
@@ -1086,6 +1092,7 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
             || reader.SessionFiles(cwd, session.CliSessionId).FirstOrDefault() is not { } path
             || !File.Exists(path))
             return null;
+        parser.Images.WithoutFiles = SandboxFiles.Contains(path);
         return new ConversationFeed(session.Provider, session.CliSessionId, path, parser, text =>
             text is not null && _ptySecrets.TryGetValue(ptySessionId, out var secrets) && SecretMasker.For(secrets.Env, secrets.Keys) is { } masker
                 ? masker.Process(text) + masker.Flush()
@@ -1098,7 +1105,10 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
     /// <summary>The attachments folder as the agent writes it in the PTY (<c>[Image #n: path]</c>), and as configured.</summary>
     private IReadOnlyCollection<string> ConversationImageDirectories()
     {
-        var folders = new HashSet<string>(StringComparer.Ordinal) { Path.Combine(Path.GetFullPath(_workingDirectory), AttachmentsDirectory) };
+        var folders = new HashSet<string>(StringComparer.Ordinal)
+        {
+            Path.Combine(Path.GetFullPath(_workingDirectory), AttachmentsDirectory), SandboxHost.ImagesDirectory,
+        };
         try { folders.Add(Path.Combine(PathConfinement.RealPath(_workingDirectory), AttachmentsDirectory)); }
         catch (IOException) { /* the configured path stays */ }
         return folders;
@@ -1402,7 +1412,7 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
             return;
         }
 
-        var projectsRoot = ClaudeProjectPaths.ProjectsRoot();
+        var projectsRoot = _sandboxes.Current(ptySessionId) is null ? ClaudeProjectPaths.ProjectsRoot() : _sandboxes.ClaudeProjects;
         if (projectsRoot is null)
         {
             Log($"No HOME available; skipping ai-title watcher for {cliSessionId}");
@@ -1552,6 +1562,10 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
                     await SendConnectedMessageAsync(ct);
             }),
             null, RebootCheckInterval, RebootCheckInterval);
+        // Docker started, installed or stopped meanwhile, or the sandbox logged in from elsewhere
+        _sandboxCheckTimer ??= new Timer(
+            _ => RunInBackground("sandbox check", () => RefreshSandboxAsync(askAgain: false, ct)), null, TimeSpan.Zero, RebootCheckInterval);
+        RunInBackground("sandbox leftovers", () => _sandboxes.CleanLeftoversAsync(ct));
         RunInBackground("startup checks", () => ReportStartupProblemsAsync(ct));
 
         while (!ct.IsCancellationRequested)
@@ -1747,6 +1761,7 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
             SelfUpdate = (_updates?.Support ?? SelfUpdate.Support).Message(),
             Supervised = supervised,
             ResumedFromSleepAt = _resumedFromSleepAt,
+            Sandbox = _sandboxes.State,
         };
         await SendAsync(message, ct);
 
@@ -1799,6 +1814,29 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
             if (await VersionInfo.RefreshCliAuthAsync(always: afterFailedRun, statusTrusted: userTerminal, ct))
                 await SendConnectedMessageAsync(ct);
         });
+
+    /// <summary>Whether a sandbox can start here, reported again when it changed.</summary>
+    private async Task RefreshSandboxAsync(bool askAgain, CancellationToken ct)
+    {
+        if (await _sandboxes.RefreshStateAsync(askAgain, ct) && _connectedAt != default)
+            await SendConnectedMessageAsync(ct);
+    }
+
+    /// <summary>The commits of the terminal's sandbox join the queue's branch, before the review's photo of it. When they
+    /// cannot, the round says so instead of showing no change.</summary>
+    private async Task BringBackSandboxAsync(string ptySessionId)
+    {
+        if (_sandboxes.Current(ptySessionId) is { Login: false })
+            NoteSandboxReturn(ptySessionId, await _sandboxes.BringBackAsync(ptySessionId, CancellationToken.None));
+    }
+
+    private void NoteSandboxReturn(string ptySessionId, string? problem)
+    {
+        if (problem is not null)
+            Log($"Sandbox {ptySessionId}: its commits are not in the queue's branch ({problem})");
+        if (_reviews.HasOpenRound(ptySessionId))
+            _reviews.SetFailure(ptySessionId, problem is null ? null : ReviewErrors.SandboxNotReturned);
+    }
 
     private void StartHeartbeat(CancellationToken ct)
     {
@@ -2242,6 +2280,15 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
                 await file.WriteAsync(bytes, ct);
             EnsureIgnoredByGit(AttachmentsDirectory);
             Log($"Attachment saved: {filePath} ({bytes.Length} bytes)");
+            if (_sandboxes.Current(message.PtySessionId) is not null)
+            {
+                if (await _sandboxes.PutImageAsync(message.PtySessionId, safeName, bytes, ct) is not { } inSandbox)
+                {
+                    Log($"Attachment not given to the sandbox of PTY {message.PtySessionId}");
+                    return;
+                }
+                filePath = inSandbox;
+            }
 
             var imageNum = _ptyImageCounters.AddOrUpdate(message.PtySessionId, 1, (_, n) => n + 1);
             var pasteText = $"\x1b[200~[Image #{imageNum}: {filePath}] \x1b[201~";
@@ -2637,6 +2684,12 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
                 var isHealthy = await existing.Executor.IsHealthyAsync();
                 if (isHealthy)
                 {
+                    // What is typed next is meant for a sandbox: never in a shell of this machine.
+                    if (message.Sandbox is not null && !existing.Sandbox)
+                    {
+                        await RefuseSandboxAsync(ptySessionId, new SandboxRefusedException(SandboxRefusals.NotASandbox), ct);
+                        return;
+                    }
                     Log($"PTY session {ptySessionId} already running, sending started event for reconnection");
                     await SendAsync(existing.StartedMessage(ptySessionId, reattached: true), ct);
                     return;
@@ -2651,6 +2704,11 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
             var columns = message.Columns ?? 120;
             var rows = message.Rows ?? 30;
             var cwd = ResolvePtyWorkingDirectory(message.WorkingDirectory, ptySessionId);
+            var sandbox = message.Sandbox ?? (_sandboxes.Knows(ptySessionId) ? new SandboxRequest(SandboxHost.Claude, Login: false) : null);
+            // The commits of the sandboxes still open are part of what the next task of the queue starts from. The CLI's
+            // `task done` reaches the backend before this agent, whose next pty.start may come first.
+            if (sandbox is { Login: false } || message.AdditionalEnv?.GetValueOrDefault(QueueWorktree.PlaceVariable) == QueueWorktree.QueuePlace)
+                await _sandboxes.BringBackAllAsync(ct);
 
             // A run's CLI would start, then fail on an MCP server whose command is not installed here: refused before
             // anything is set up, with the server and the command, so the user reads what to install and where.
@@ -2730,8 +2788,8 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
             // Without a usable worktree, in the agent's folder as before. Not a run of a local test execution: it plays
             // the worktree as its application was started in it, never fetched nor moved under it.
             PreparedWorktree? worktree = null;
-            if (checkout is null && localTest is null
-                && message.AdditionalEnv?.GetValueOrDefault(QueueWorktree.PlaceVariable) == QueueWorktree.QueuePlace)
+            if (checkout is null && localTest is null && sandbox is not { Login: true }
+                && (sandbox is not null || message.AdditionalEnv?.GetValueOrDefault(QueueWorktree.PlaceVariable) == QueueWorktree.QueuePlace))
             {
                 worktree = await _queueWorktree.PrepareAsync(_workingDirectory, ct);
                 if (worktree is not null)
@@ -2780,10 +2838,34 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
                 }
             }
 
+            // In a container from here on, or not at all: every reason not to start one refuses the terminal.
+            SandboxTerminal? sandboxed = null;
+            if (sandbox is not null)
+            {
+                try
+                {
+                    sandboxed = await StartSandboxAsync(ptySessionId, sandbox, worktree, ptyEnv, message, ct);
+                }
+                catch (Exception ex) when (ex is SandboxRefusedException or IOException or UnauthorizedAccessException)
+                {
+                    CleanupNotifyFifo(ptySessionId);
+                    await RefuseSandboxAsync(ptySessionId,
+                        ex as SandboxRefusedException ?? new SandboxRefusedException(SandboxRefusals.StartFailed, ex.Message), ct);
+                    return;
+                }
+                shell = "bash";
+                shellPath = sandboxed.Executable;
+                ptyEnv = new Dictionary<string, string>(sandboxed.Environment);
+            }
+
             // Install the SideHub skill file (CLI commands + drive index) so any LLM
             // CLI launched from this terminal discovers sidehub-cli automatically. Not for a question or peer review
             // run: its read-only CLI cannot run sidehub-cli, and the excludes would land in the developer's repository.
-            if (_config.AllowFileWrite && checkout is null)
+            if (sandboxed is not null)
+            {
+                // Written in its clone
+            }
+            else if (_config.AllowFileWrite && checkout is null)
             {
                 var apiUrl = DeriveApiUrl(_config.SidehubUrl!);
                 await SkillInstaller.EnsureSkillFilesAsync(cwd, apiUrl, _config.AgentToken!, _config.WorkspaceId!, Log);
@@ -2804,9 +2886,12 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
             }
 
             // Its CLI started here (the agent's repository, worktree or checkout) trusts the folder without asking.
-            ptyEnv[PtyEnvironmentPolicy.OpenedFolderVariable] = OpenedFolder(cwd);
-            // Its Playwright drives a browser the agent starts on demand, so SideHub can show it live
-            OpenBrowserEndpoint(ptySessionId, ptyEnv, ct);
+            if (sandboxed is null)
+            {
+                ptyEnv[PtyEnvironmentPolicy.OpenedFolderVariable] = OpenedFolder(cwd);
+                // Its Playwright drives a browser the agent starts on demand, so SideHub can show it live
+                OpenBrowserEndpoint(ptySessionId, ptyEnv, ct);
+            }
 
             Log($"Starting PTY session {ptySessionId} with {shell} ({columns}x{rows}) in {cwd}");
 
@@ -2859,10 +2944,11 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
                     SecretMasker.For(message.AdditionalEnv, message.SecretKeys),
                     ct,
                     // A command started or ended in the shell: closing its tab asks first while one runs
-                    foreground => TrySendAsync(new PtyForegroundMessage { PtySessionId = ptySessionId, Process = foreground.Process }, ct)
+                    foreground => TrySendAsync(new PtyForegroundMessage { PtySessionId = ptySessionId, Process = foreground.Process }, ct),
+                    sandboxed?.Arguments
                 );
 
-                var session = new PtySession(executor, shell, startedAt);
+                var session = new PtySession(executor, shell, startedAt, sandboxed is not null);
                 _ptySessions[ptySessionId] = session;
                 _ptySecrets[ptySessionId] = (message.AdditionalEnv, message.SecretKeys);
                 if (message.AdditionalEnv?.GetValueOrDefault(TaskIdVariable) is { Length: > 0 } taskId)
@@ -2879,7 +2965,7 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
                 }
                 StartFifoReader(ptySessionId, ct);
                 // The worktree's setup runs first: the shell reads the CLI's line, typed after pty.started, once it ends.
-                if (worktree?.Setup is not null)
+                if (worktree?.Setup is not null && sandboxed is null)
                 {
                     if (QueueWorktree.SetupLine(shell) is { } setupLine)
                     {
@@ -2901,6 +2987,8 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
                 CleanupNotifyFifo(ptySessionId);
                 _reviews.Abandon(ptySessionId);
                 _ptyTaskWorktrees.TryRemove(ptySessionId, out _);
+                if (sandboxed is not null)
+                    await _sandboxes.EndAsync(sandboxed.Run, CancellationToken.None);
             }
             return;
         }
@@ -2964,6 +3052,35 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
                 Log($"Failed to start PTY: {ex.Message}");
             }
         }
+    }
+
+    /// <summary>The container of a sandboxed terminal: the one its CLI is logged in from, or a task's.</summary>
+    private Task<SandboxTerminal> StartSandboxAsync(string ptySessionId, SandboxRequest sandbox, PreparedWorktree? worktree,
+        Dictionary<string, string> ptyEnv, IncomingMessage message, CancellationToken ct)
+    {
+        if (sandbox.Login)
+            return _sandboxes.StartLoginAsync(ptySessionId, sandbox.Cli, ct);
+        if (worktree is null)
+            throw new SandboxRefusedException(SandboxRefusals.RepositoryFailed, "the queue's worktree cannot be used");
+        if (message.AdditionalEnv?.GetValueOrDefault(TaskIdVariable) is { Length: > 0 }
+            && ptyEnv.GetValueOrDefault(QueueWorktree.PromptVariable) is { Length: > 0 } prompt)
+            ptyEnv[QueueWorktree.PromptVariable] = $"{prompt}\n\n{SandboxEnvironment.PromptNote}";
+        return _sandboxes.StartAsync(ptySessionId, sandbox.Cli, worktree, ptyEnv, GetFifoPath(ptySessionId),
+            clone => _config.AllowFileWrite
+                ? SkillInstaller.EnsureSkillFilesAsync(clone, DeriveApiUrl(_config.SidehubUrl!), _config.AgentToken!, _config.WorkspaceId!, Log)
+                : Task.CompletedTask, ct);
+    }
+
+    private async Task RefuseSandboxAsync(string ptySessionId, SandboxRefusedException refusal, CancellationToken ct)
+    {
+        Log($"PTY {ptySessionId} not started: sandbox refused ({refusal.Reason}{(refusal.Detail is { } why ? $": {why}" : "")})");
+        await TrySendAsync(new PtyStartRefusedMessage
+        {
+            PtySessionId = ptySessionId, Reason = PtyStartRefusedMessage.SandboxPrefix + refusal.Reason,
+            Detail = refusal.Detail is { Length: > 600 } detail ? detail[..600] : refusal.Detail,
+        }, ct);
+        // Docker stopped, or the login gone, since it was last reported
+        await RefreshSandboxAsync(askAgain: true, ct);
     }
 
     private async Task HandlePtyInputAsync(IncomingMessage message, CancellationToken ct)
@@ -3071,9 +3188,20 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
     /// <summary>The PTY is gone: last report of its run (<c>run.usage</c>) or of its CLI sessions (<c>cli-session.usage</c>).</summary>
     private void HarvestFinalUsage(string ptySessionId, string trigger, TimeSpan delay = default)
     {
+        // Now: the terminal may start again, in another container, before this one is stopped
+        var sandbox = _sandboxes.Current(ptySessionId);
         RunInBackground("final usage", async () =>
         {
-            if (delay > TimeSpan.Zero) await Task.Delay(delay);
+            // Closing its terminal does not end what runs in the container
+            if (sandbox is not null)
+            {
+                var problem = await _sandboxes.EndAsync(sandbox, CancellationToken.None);
+                if (sandbox.Login)
+                    await RefreshSandboxAsync(askAgain: true, CancellationToken.None);
+                else
+                    NoteSandboxReturn(ptySessionId, problem);
+            }
+            else if (delay > TimeSpan.Zero) await Task.Delay(delay);
             // Before the usage: the review reads the CLI's last message while the run is still tracked.
             await _reviews.EndRoundAsync(ptySessionId, trigger, kind: null, CancellationToken.None);
             await _reviews.ForgetTerminalAsync(ptySessionId, CancellationToken.None);
@@ -3633,6 +3761,7 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
                 || reader.SessionFiles(cwd, cliSessionId).FirstOrDefault() is not { } path
                 || !File.Exists(path))
                 continue;
+            parser.Images.WithoutFiles = SandboxFiles.Contains(path);
             var calls = new Dictionary<string, ConversationEvent>(StringComparer.Ordinal);
             foreach (var line in new JsonlTail(path, ConversationFeed.MaxLineBytes).ReadNewLines())
                 foreach (var e in parser.Parse(line))
@@ -3774,6 +3903,8 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
         _cliSessionUsageTimer = null;
         _rebootCheckTimer?.Dispose();
         _rebootCheckTimer = null;
+        _sandboxCheckTimer?.Dispose();
+        _sandboxCheckTimer = null;
         // The application of a local test execution does not outlive the agent that started it.
         await _testApp.DisposeAsync();
         await _lsp.DisposeAsync();
@@ -3787,6 +3918,7 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
             try { await entry.Value.Executor.DisposeAsync(); } catch { }
             CleanupNotifyFifo(entry.Key);
         }));
+        await _sandboxes.StopAllAsync();
         _ptySessions.Clear();
         _ptyLastActivity.Clear();
         _ptyLastOutput.Clear();

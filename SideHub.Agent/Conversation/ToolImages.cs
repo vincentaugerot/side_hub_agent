@@ -28,8 +28,13 @@ public sealed class ToolImages
     private readonly object _lock = new();
     private readonly List<ToolImage> _images = [];
 
+    /// <summary>The transcript was written in a sandbox: the files it names are the machine's, never the ones its CLI saw.</summary>
+    public bool WithoutFiles { get; set; }
+
     public void Add(ToolImage image)
     {
+        if (WithoutFiles)
+            image = image with { FilePath = null };
         lock (_lock)
         {
             _images.RemoveAll(i => i.Name == image.Name);

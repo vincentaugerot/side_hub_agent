@@ -123,6 +123,7 @@ function startPty(config) {
   if (process.platform === 'win32') {
     shellArgs = windowsShellArgs(shell);
   }
+  if (config.args) shellArgs = config.args;
 
   try {
     ptyProcess = pty.spawn(shell, shellArgs, {
@@ -148,7 +149,8 @@ function startPty(config) {
       stopForegroundWatch();
     });
 
-    startForegroundWatch();
+    // A sandbox's docker client: what runs in its terminal is in the container
+    if (!config.args) startForegroundWatch();
 
     send({ type: 'started', shell: shell, pid: ptyProcess.pid });
   } catch (e) {

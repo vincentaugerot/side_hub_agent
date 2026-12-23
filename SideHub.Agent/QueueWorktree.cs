@@ -231,6 +231,41 @@ public sealed class QueueWorktree
             + " The integration is done before the push, from SideHub.";
     }
 
+    /// <summary>
+    /// The commits of a sandbox's clone, added to the queue's branch: fast-forwarded, or merged when the branch moved on
+    /// meanwhile, never rewritten. They are first kept under a ref of this repository, removed once they are in the branch.
+    /// Null when there is nothing left to add, else why git could not.
+    /// </summary>
+    /// <param name="uploadPack">Serves the clone: nothing of its configuration may run on this machine.</param>
+    public async Task<string?> BringBackAsync(string uploadPack, string source, string sandbox, CancellationToken ct)
+    {
+        if (!Exists)
+            return "the queue's worktree is missing";
+        await _lock.WaitAsync(ct);
+        try
+        {
+            var kept = $"refs/sidehub/sandbox/{sandbox}";
+            var fetched = await Git(Path, TimeSpan.FromSeconds(60), ct, "-c", "fetch.fsckObjects=true", "fetch", "--quiet", "--no-tags",
+                "--no-recurse-submodules", "--no-write-fetch-head", "--upload-pack", uploadPack, source, $"+HEAD:{kept}");
+            if (fetched is not { Succeeded: true })
+                return FirstLine(fetched?.Error) ?? "reading them took too long";
+            if (await Git(Path, LocalTimeout, ct, "merge-base", "--is-ancestor", kept, "HEAD") is not { Succeeded: true }
+                && await Git(Path, LocalTimeout * 5, ct, "merge", "--quiet", "--no-edit", "--ff", "-m", "Merge the work of a sandbox", kept)
+                    is not { Succeeded: true } merged)
+            {
+                await Git(Path, LocalTimeout, CancellationToken.None, "merge", "--abort");
+                _log($"Queue worktree {Path}: the commits of sandbox {sandbox} do not merge, they are kept in {kept}");
+                return $"git could not merge {kept} in {Branch}";
+            }
+            await Git(Path, LocalTimeout, ct, "update-ref", "-d", kept);
+            return null;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
     /// <summary>The worktree on its branch, made from the upstream of the folder's branch (else the folder's branch),
     /// its files not written yet (<see cref="WorktreeFiles"/>); null when done, else why not.</summary>
     private async Task<string?> CreateAsync(

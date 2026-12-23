@@ -1,4 +1,5 @@
 using System.Text.Json;
+using SideHub.Agent.Sandbox;
 
 namespace SideHub.Agent.Conversation;
 
@@ -90,11 +91,14 @@ public sealed class ClaudeSubagents(string transcriptPath, string cwd)
         }
     }
 
+    /// <summary>A meta file is a few hundred bytes.</summary>
+    private const int MaxMetaBytes = 256 * 1024;
+
     private static string? ToolUseId(string meta)
     {
         try
         {
-            using var doc = JsonDocument.Parse(File.ReadAllBytes(meta));
+            using var doc = JsonDocument.Parse(SandboxFiles.ReadAllBytes(meta, MaxMetaBytes));
             return ConversationText.Str(doc.RootElement, "toolUseId");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)

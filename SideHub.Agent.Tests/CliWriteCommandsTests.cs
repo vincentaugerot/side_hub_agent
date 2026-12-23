@@ -362,6 +362,18 @@ public sealed class CliWriteCommandsTests : IDisposable
     }
 
     [Fact]
+    public async Task Queue_add_in_the_sandbox_asks_for_it_and_cannot_go_without_commits()
+    {
+        _api.Respond("/task-queue/items", EmptyQueue);
+
+        Assert.Equal(1, await QueueCommands.AddAsync(_client, ["t-1", "--sandbox", "--no-commit"], json: false));
+        Assert.Empty(_api.Calls);
+
+        Assert.Equal(0, await QueueCommands.AddAsync(_client, ["t-1", "--sandbox"], json: false));
+        Assert.True(Assert.Single(_api.Calls).Json.GetProperty("sandbox").GetBoolean());
+    }
+
+    [Fact]
     public async Task Queue_add_with_a_prompt_sends_it_as_is_on_the_given_agent()
     {
         _api.Respond("/task-queue/items", EmptyQueue);

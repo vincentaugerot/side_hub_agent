@@ -30,6 +30,58 @@ public sealed class QueueWorktreeTests : IDisposable
         Git(Work, "push", "-q", "-u", "origin", "main");
     }
 
+    /// <summary>The clone a sandbox works in, as <c>SandboxHost</c> makes it, with one commit of its session.</summary>
+    private string SandboxClone(string worktree, string file, string message)
+    {
+        var clone = Path.Combine(_root.FullName, $"clone-{file}");
+        Git(_root.FullName, "clone", "-q", "--no-local", worktree, clone);
+        Commit(clone, file, message);
+        return clone;
+    }
+
+    [Fact]
+    public async Task The_commits_of_a_sandbox_join_the_queues_branch_even_when_it_moved_on()
+    {
+        if (!GitAvailable)
+            return;
+        CloneWithRemote();
+        var worktree = NewWorktree();
+        await worktree.PrepareAsync(Work, CancellationToken.None);
+        var first = SandboxClone(worktree.Path, "a.txt", "from the first");
+        var second = SandboxClone(worktree.Path, "b.txt", "from the second");
+
+        Assert.Null(await worktree.BringBackAsync("git-upload-pack", first, "pty-1", CancellationToken.None));
+        Assert.Equal(Git(first, "rev-parse", "HEAD"), Git(worktree.Path, "rev-parse", "HEAD"));
+        // Asked again (task done, then the end of the terminal): nothing more
+        Assert.Null(await worktree.BringBackAsync("git-upload-pack", first, "pty-1", CancellationToken.None));
+
+        Assert.Null(await worktree.BringBackAsync("git-upload-pack", second, "pty-2", CancellationToken.None));
+        Assert.True(File.Exists(Path.Combine(worktree.Path, "a.txt")) && File.Exists(Path.Combine(worktree.Path, "b.txt")));
+        Assert.Empty(Git(worktree.Path, "for-each-ref", "refs/sidehub"));
+        Assert.Empty(Git(worktree.Path, "status", "--porcelain"));
+    }
+
+    [Fact]
+    public async Task The_commits_of_a_sandbox_that_do_not_merge_are_kept_and_the_worktree_is_left_as_it_was()
+    {
+        if (!GitAvailable)
+            return;
+        CloneWithRemote();
+        var worktree = NewWorktree();
+        await worktree.PrepareAsync(Work, CancellationToken.None);
+        var clone = SandboxClone(worktree.Path, "same.txt", "sandbox");
+        File.WriteAllText(Path.Combine(worktree.Path, "same.txt"), "something else");
+        Git(worktree.Path, "add", "-A");
+        Git(worktree.Path, "commit", "-q", "-m", "elsewhere");
+        var head = Git(worktree.Path, "rev-parse", "HEAD");
+
+        Assert.NotNull(await worktree.BringBackAsync("git-upload-pack", clone, "pty-1", CancellationToken.None));
+
+        Assert.Equal(head, Git(worktree.Path, "rev-parse", "HEAD"));
+        Assert.Empty(Git(worktree.Path, "status", "--porcelain"));
+        Assert.Equal(Git(clone, "rev-parse", "HEAD"), Git(worktree.Path, "rev-parse", "refs/sidehub/sandbox/pty-1"));
+    }
+
     private void PushFromElsewhere(string file, string message)
     {
         if (!Directory.Exists(Other))

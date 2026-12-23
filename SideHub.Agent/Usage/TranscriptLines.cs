@@ -1,4 +1,5 @@
 using System.Text;
+using SideHub.Agent.Sandbox;
 
 namespace SideHub.Agent.Usage;
 
@@ -14,7 +15,7 @@ public static class TranscriptLines
 
     /// <summary>Opens <paramref name="path"/> for reading while the CLI may still write, rename or delete it.</summary>
     public static StreamReader Open(string path) =>
-        new(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete), Encoding.UTF8);
+        new(SandboxFiles.OpenRead(path), Encoding.UTF8);
 
     /// <summary>The lines of <paramref name="reader"/> no longer than <paramref name="maxLineLength"/>, in order.</summary>
     public static IEnumerable<string> Read(TextReader reader, int maxLineLength = MaxLineLength)

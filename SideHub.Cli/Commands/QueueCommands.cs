@@ -22,7 +22,7 @@ public static class QueueCommands
 
     public static async Task<int> AddAsync(SideHubApiClient client, string[] args, bool json)
     {
-        const string usage = "Usage: sidehub-cli queue add <taskId>... [--cli claude|codex|agy|copilot|gemini] [--prompt \"...\"] [--no-commit] [--agent <id>]";
+        const string usage = "Usage: sidehub-cli queue add <taskId>... [--cli claude|codex|agy|copilot|gemini] [--prompt \"...\"] [--no-commit] [--sandbox] [--agent <id>]";
         var taskIds = Positionals(args, "--agent", "--cli", "--prompt");
         var cli = (GetOption(args, "--cli") ?? "claude").ToLowerInvariant();
         var prompt = GetOption(args, "--prompt");
@@ -34,16 +34,24 @@ public static class QueueCommands
                 Console.Error.WriteLine("--prompt applies to one task: queue the tasks one by one, or let SideHub use each task's own prompt.");
             return 1;
         }
+        var commit = !args.Contains("--no-commit");
+        // Only commits leave a sandbox, and SideHub refuses one it cannot start rather than run the task on the machine.
+        var sandbox = args.Contains("--sandbox");
+        if (sandbox && !commit)
+        {
+            Console.Error.WriteLine(usage);
+            Console.Error.WriteLine("--sandbox needs the commit: only what is committed leaves a sandbox.");
+            return 1;
+        }
         if (AgentOf(client, args, usage) is not { } agentId)
             return 1;
 
-        var commit = !args.Contains("--no-commit");
         JsonElement queue = default;
         foreach (var taskId in taskIds)
         {
-            queue = await client.EnqueueTaskAsync(agentId, taskId, cli, prompt, commit);
+            queue = await client.EnqueueTaskAsync(agentId, taskId, cli, prompt, commit, sandbox);
             if (!json)
-                Console.WriteLine($"Queued task {taskId} ({cli}{(commit ? "" : ", no commit")}).");
+                Console.WriteLine($"Queued task {taskId} ({cli}{(commit ? "" : ", no commit")}{(sandbox ? ", sandbox" : "")}).");
         }
 
         if (!json)
@@ -143,7 +151,7 @@ public static class QueueCommands
 
         if (queue.TryGetProperty("current", out var current) && current.ValueKind == JsonValueKind.Object)
         {
-            Console.WriteLine($"Current: {Prop(current, "taskTitle")} (task {Prop(current, "taskId")}, {Prop(current, "cli")}, " +
+            Console.WriteLine($"Current: {Prop(current, "taskTitle")} (task {Prop(current, "taskId")}, {Prop(current, "cli")}{(IsSandbox(current) ? " in a sandbox" : "")}, " +
                 $"terminal {Prop(current, "ptySessionId")}, since {PropDate(current, "startedAt")})");
         }
         else
@@ -164,10 +172,13 @@ public static class QueueCommands
         {
             var item = items[position];
             var commit = item.TryGetProperty("commit", out var c) && c.ValueKind == JsonValueKind.False ? " (no commit)" : "";
-            Console.WriteLine($"  {position,-4} {Prop(item, "id"),-38} {Prop(item, "taskId"),-38} {Prop(item, "cli"),-8} {Prop(item, "taskTitle")}{commit}");
+            var sandbox = IsSandbox(item) ? " (sandbox)" : "";
+            Console.WriteLine($"  {position,-4} {Prop(item, "id"),-38} {Prop(item, "taskId"),-38} {Prop(item, "cli"),-8} {Prop(item, "taskTitle")}{commit}{sandbox}");
         }
         return 0;
     }
+
+    private static bool IsSandbox(JsonElement item) => item.TryGetProperty("sandbox", out var s) && s.ValueKind == JsonValueKind.True;
 
     private static string? AgentOf(SideHubApiClient client, string[] args, string usage)
     {

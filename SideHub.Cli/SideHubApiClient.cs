@@ -904,8 +904,8 @@ public class SideHubApiClient : IDisposable
     }
 
     /// <param name="prompt">Null: SideHub uses the task's own first message.</param>
-    public Task<JsonElement> EnqueueTaskAsync(string agentId, string taskId, string cli, string? prompt, bool commit) =>
-        PostAsync($"api/agents/{agentId}/task-queue/items", new { taskId, cli, prompt, commit });
+    public Task<JsonElement> EnqueueTaskAsync(string agentId, string taskId, string cli, string? prompt, bool commit, bool sandbox) =>
+        PostAsync($"api/agents/{agentId}/task-queue/items", sandbox ? new { taskId, cli, prompt, commit, sandbox } : (object)new { taskId, cli, prompt, commit });
 
     public async Task<JsonElement> RemoveQueuedTaskAsync(string agentId, string itemId)
     {

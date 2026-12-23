@@ -1,4 +1,5 @@
 using System.Text;
+using SideHub.Agent.Sandbox;
 
 namespace SideHub.Agent;
 
@@ -19,7 +20,7 @@ public sealed class JsonlTail(string path, int maxLineBytes)
     /// <summary>The complete lines written since the last call, without their terminator. Opens the file on enumeration.</summary>
     public IEnumerable<string> ReadNewLines()
     {
-        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var fs = SandboxFiles.OpenRead(path);
         if (fs.Length < _offset)
         {
             _offset = 0;

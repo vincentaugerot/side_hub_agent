@@ -125,6 +125,8 @@ public class NodePtyExecutor : IAsyncDisposable
         );
     }
 
+    /// <param name="arguments">Given to <paramref name="shell"/> as they are, when it is not a shell of this machine (a
+    /// sandbox's docker client): what runs in its foreground is then not known.</param>
     public async Task StartAsync(
         string shell,
         Func<string, Task> onOutput,
@@ -134,7 +136,8 @@ public class NodePtyExecutor : IAsyncDisposable
         IReadOnlyDictionary<string, string>? environment = null,
         SecretMasker? secretMasker = null,
         CancellationToken ct = default,
-        Func<PtyForeground, Task>? onForeground = null)
+        Func<PtyForeground, Task>? onForeground = null,
+        IReadOnlyList<string>? arguments = null)
     {
         lock (_lock)
         {
@@ -199,7 +202,8 @@ public class NodePtyExecutor : IAsyncDisposable
             cwd = _workingDirectory,
             cols = columns,
             rows = rows,
-            env = environment
+            env = environment,
+            args = arguments
         };
 
         await SendCommandAsync(startCmd, ct);

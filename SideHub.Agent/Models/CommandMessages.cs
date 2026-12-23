@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using SideHub.Agent.Sandbox;
 
 namespace SideHub.Agent.Models;
 
@@ -111,6 +112,10 @@ public class IncomingMessage
 
     [JsonPropertyName("workingDirectory")]
     public string? WorkingDirectory { get; init; }
+
+    /// <summary><c>pty.start</c>: the terminal runs in a sandbox, or is refused.</summary>
+    [JsonPropertyName("sandbox")]
+    public SandboxRequest? Sandbox { get; init; }
 
     /// <summary><c>pty.conversation.watch</c>: whether someone looks at the PTY in Conversation mode (doc 69).</summary>
     /// <summary>Image of a conversation asked by a viewer (<c>pty.conversation.image</c>): a file name in the attachments folder.</summary>
@@ -333,6 +338,11 @@ public class PtyStartedMessage
     /// </summary>
     [JsonPropertyName("startedAt")]
     public DateTime? StartedAt { get; init; }
+
+    /// <summary>It runs in a sandbox (a container of this machine). The backend types nothing in a terminal it asked to be
+    /// one and that does not say so.</summary>
+    [JsonPropertyName("sandbox"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Sandbox { get; init; }
 }
 
 /// <summary>
@@ -501,6 +511,8 @@ public class PtyStartRefusedMessage
     /// <summary>The checkout of the reviewed round a peer review run reads could not be prepared (<see cref="Detail"/>
     /// says why).</summary>
     public const string ReviewCheckoutFailed = "review-checkout-failed";
+    /// <summary>Before one of <c>SandboxRefusals</c>: the sandbox asked for cannot start. Nothing is started instead.</summary>
+    public const string SandboxPrefix = "sandbox-";
 
     [JsonPropertyName("type")]
     public string Type => "pty.start-refused";
