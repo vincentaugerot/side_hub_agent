@@ -235,7 +235,12 @@ public sealed class LspManager : IAsyncDisposable
                 if (Volatile.Read(ref _over) != 0)
                     return;
                 _server = server;
-                server.Attach(this);
+                // Ended as soon as it started: nothing would ever close this session
+                if (!server.Attach(this))
+                {
+                    Close(LspCloseReasons.Failed);
+                    return;
+                }
                 // Left while it was being attached
                 if (Volatile.Read(ref _over) != 0)
                 {

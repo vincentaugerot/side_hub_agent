@@ -193,6 +193,8 @@ public sealed class LspTests : IDisposable
             return JsonNode.Parse((await _reader.ReadAsync(timeout.Token))!)!.AsObject();
         }
 
+        public void CloseOutput() => _toAgent.Writer.Complete();
+
         public async Task SendAsync(string json)
         {
             await _toAgent.Writer.WriteAsync(LspFraming.Frame(json));
@@ -348,6 +350,125 @@ public sealed class LspTests : IDisposable
         await server.DisposeAsync();
     }
 
+    // --- A server that ends as soon as it starts ---
+
+    private static LspServer StartShell(string command, Action<string> log)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo("/bin/sh")
+        {
+            ArgumentList = { "-c", command },
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        var (server, reason) = LspServer.Start(LspCatalog.Find(LspCatalog.CSharp)!, Path.GetTempPath(), psi, null, () => null, log);
+        Assert.Null(reason);
+        return server!;
+    }
+
+    private static async Task EndedAsync(LspServer server)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!server.HasEnded)
+            await Task.Delay(5, timeout.Token);
+    }
+
+    [Fact]
+    public async Task A_server_that_exits_at_once_fails_its_page_or_refuses_it()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        for (var i = 0; i < 50; i++)
+        {
+            var server = StartShell("exit 1", _ => { });
+            var page = new Peer("a");
+            var attached = server.Attach(page);
+            await EndedAsync(server);
+            await server.DisposeAsync();
+
+            Assert.Equal(attached ? LspCloseReasons.Failed : null, page.ClosedWith);
+            Assert.False(server.Attach(new Peer("b")));
+        }
+    }
+
+    [Theory]
+    [InlineData("exit 131", "exited with code 131 (the .NET runtime it needs was not found: check DOTNET_ROOT)")]
+    [InlineData("exec 1>&-; sleep 0.2; exit 3", "exited with code 3")]
+    public async Task The_log_says_the_code_a_server_ended_with(string command, string expected)
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var log = new System.Collections.Concurrent.ConcurrentQueue<string>();
+
+        var server = StartShell(command, log.Enqueue);
+        await EndedAsync(server);
+        await server.DisposeAsync();
+
+        Assert.Equal(2, log.Count);
+        Assert.Contains(" started in ", log.First());
+        Assert.EndsWith(expected, log.Last());
+    }
+
+    [Fact]
+    public async Task A_server_that_ends_once_initialized_exited()
+    {
+        var (server, fake, a, _) = await InitializedAsync();
+
+        fake.CloseOutput();
+        await EndedAsync(server);
+        await server.DisposeAsync();
+
+        Assert.Equal(LspCloseReasons.Exited, a.ClosedWith);
+    }
+
+    // --- DOTNET_ROOT ---
+
+    private string DotnetFolder(string name, bool runtime = true)
+    {
+        var folder = Path.Combine(_root, name);
+        Directory.CreateDirectory(runtime ? Path.Combine(folder, "host", "fxr") : folder);
+        File.WriteAllText(Path.Combine(folder, "dotnet"), "");
+        return folder;
+    }
+
+    private static string? DotnetRoot(string? dotnet, string home, string? known = null)
+    {
+        var environment = new Dictionary<string, string?>();
+        if (known is not null)
+            environment["DOTNET_ROOT"] = known;
+        LspCatalog.AddDotnetRoot(environment, dotnet, home);
+        return environment.GetValueOrDefault("DOTNET_ROOT");
+    }
+
+    [Fact]
+    public void The_dotnet_root_is_the_folder_of_the_dotnet_found_else_the_one_of_the_home()
+    {
+        var installed = DotnetFolder("installed");
+        var inHome = DotnetFolder(Path.Combine("home", ".dotnet"));
+        var noRuntime = DotnetFolder("bin", runtime: false);
+        var home = Path.Combine(_root, "home");
+
+        Assert.Equal(installed, DotnetRoot(Path.Combine(installed, "dotnet"), home));
+        Assert.Equal(inHome, DotnetRoot(Path.Combine(noRuntime, "dotnet"), home));
+        Assert.Equal(inHome, DotnetRoot(null, home));
+        Assert.Null(DotnetRoot(Path.Combine(noRuntime, "dotnet"), _root));
+        Assert.Null(DotnetRoot(null, _root));
+        Assert.Equal("/opt/dotnet", DotnetRoot(Path.Combine(installed, "dotnet"), home, known: "/opt/dotnet"));
+    }
+
+    [Fact]
+    public void The_dotnet_root_follows_the_link_of_the_path()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var installed = DotnetFolder("installed");
+        var link = Path.Combine(DotnetFolder("bin", runtime: false), "dotnet-link");
+        File.CreateSymbolicLink(link, Path.Combine(installed, "dotnet"));
+
+        Assert.Equal(installed, DotnetRoot(link, _root));
+    }
+
     // --- Sessions ---
 
     private sealed class Relay
@@ -382,6 +503,23 @@ public sealed class LspTests : IDisposable
         Assert.Equal(("s2", LspCloseReasons.NotInstalled), await relay.ClosedAsync());
         noPlace.Open("s3", LspCatalog.TypeScript, "gone");
         Assert.Equal(("s3", LspCloseReasons.NoPlace), await relay.ClosedAsync());
+        Assert.Equal(0, manager.SessionCount);
+    }
+
+    [Fact]
+    public async Task A_session_on_a_server_already_ended_is_told_it_failed()
+    {
+        var relay = new Relay();
+        await using var manager = Manager(relay, async (spec, directory, _) =>
+        {
+            var server = LspServer.ForStreams(spec.Id, directory, new MemoryStream(), new MemoryStream(), () => null, _ => { });
+            await EndedAsync(server);
+            return (server, null);
+        });
+
+        manager.Open("s1", LspCatalog.CSharp, null);
+
+        Assert.Equal(("s1", LspCloseReasons.Failed), await relay.ClosedAsync());
         Assert.Equal(0, manager.SessionCount);
     }
 

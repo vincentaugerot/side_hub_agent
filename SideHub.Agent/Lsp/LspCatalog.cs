@@ -177,6 +177,8 @@ public static class LspCatalog
             foreach (var argument in Arguments(server, server.Command, directory))
                 psi.ArgumentList.Add(argument);
         }
+        if (server.Id == CSharp && !OperatingSystem.IsWindows())
+            AddDotnetRoot(psi.Environment, ExecutableResolver.Resolve("dotnet"), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         psi.WorkingDirectory = directory;
         psi.UseShellExecute = false;
         psi.RedirectStandardInput = true;
@@ -184,6 +186,29 @@ public static class LspCatalog
         psi.RedirectStandardError = true;
         psi.CreateNoWindow = true;
         return psi;
+    }
+
+    /// <summary>
+    /// csharp-ls is a .NET global tool: with .NET in a folder of its own (<c>~/.dotnet</c>, dotnet-install.sh), it only
+    /// finds the runtime through <c>DOTNET_ROOT</c>, which <c>.bashrc</c> exports but a daemon started by systemd lacks.
+    /// The folder is the one of <paramref name="dotnet"/> (the program found on the PATH, its link followed), else
+    /// <c>~/.dotnet</c>; a value already set is kept, and nothing is set when neither holds a runtime.
+    /// </summary>
+    public static void AddDotnetRoot(IDictionary<string, string?> environment, string? dotnet, string home)
+    {
+        if (environment.TryGetValue("DOTNET_ROOT", out var known) && !string.IsNullOrEmpty(known))
+            return;
+        string? target = null;
+        try
+        {
+            if (dotnet is not null)
+                target = File.ResolveLinkTarget(dotnet, returnFinalTarget: true)?.FullName ?? dotnet;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        var root = new[] { Path.GetDirectoryName(target), Path.Combine(home, ".dotnet") }
+            .FirstOrDefault(dir => dir is not null && Directory.Exists(Path.Combine(dir, "host", "fxr")));
+        if (root is not null)
+            environment["DOTNET_ROOT"] = root;
     }
 
     /// <summary>Where the server's program is, from the daemon's PATH (and on Windows the registry's); null when it is not there.</summary>

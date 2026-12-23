@@ -23,11 +23,11 @@ public static class LspCloseReasons
     /// <summary>The terminal named as the place is gone.</summary>
     public const string NoPlace = "no-place";
     public const string UnknownServer = "unknown-server";
-    /// <summary>It did not start, or did not answer <c>initialize</c>.</summary>
+    /// <summary>It did not start, ended before it answered <c>initialize</c>, or did not answer it.</summary>
     public const string Failed = "failed";
     /// <summary>Stopped after <see cref="LspServer.IdleTimeout"/> without a message, or to make room for another one.</summary>
     public const string Idle = "idle";
-    /// <summary>The server ended on its own.</summary>
+    /// <summary>The server ended on its own, once initialized.</summary>
     public const string Exited = "exited";
     /// <summary>Too many sessions, or messages coming faster than the server takes them.</summary>
     public const string Overloaded = "overloaded";
@@ -109,8 +109,9 @@ public sealed class LspServer : IAsyncDisposable
             return (null, LspCloseReasons.NotInstalled);
         }
         var server = new LspServer(spec.Id, directory, process, mask, log, initializationOptions);
-        server.Run();
+        // Before Run: a server that ends at once has its process disposed there
         log($"Language server {spec.Id} started in {directory} (pid {process.Id})");
+        server.Run();
         return (server, null);
     }
 
@@ -126,16 +127,50 @@ public sealed class LspServer : IAsyncDisposable
 
     private void Run()
     {
-        _reader = ReadLoopAsync(_process.StandardOutput.BaseStream);
-        _writer = WriteLoopAsync(_process.StandardInput.BaseStream);
+        // All taken first: the process is disposed as soon as the server ends, which the first read may already see
+        var (output, input, errors) = (_process.StandardOutput.BaseStream, _process.StandardInput.BaseStream, _process.StandardError);
+        _process.Exited += (_, _) => End(EndedReason(), $"exited with code {ExitCode()}");
+        _writer = WriteLoopAsync(input);
         // Its errors are drained, never logged: they may quote the code it reads
-        _ = DrainAsync(_process.StandardError);
-        _process.Exited += (_, _) => End(LspCloseReasons.Exited, $"exited with code {SafeExitCode()}");
+        _ = DrainAsync(errors);
+        _reader = ReadLoopAsync(output);
     }
 
-    private string SafeExitCode()
+    /// <summary>A server that ends before it is initialized failed to start: the page says so, and waits before it tries again.</summary>
+    private string EndedReason()
     {
-        try { return _process.ExitCode.ToString(); } catch { return "?"; }
+        lock (_gate)
+            return _initializeResult is null ? LspCloseReasons.Failed : LspCloseReasons.Exited;
+    }
+
+    /// <summary>The exit code for the log, with what the ones of the .NET host mean for csharp-ls.</summary>
+    private string ExitCode()
+    {
+        int code;
+        try { code = _process.ExitCode; } catch (InvalidOperationException) { return "?"; }
+        return ServerId == LspCatalog.CSharp && code is 131 or 150
+            ? $"{code} (the .NET runtime it needs was not found: check DOTNET_ROOT)"
+            : code.ToString();
+    }
+
+    /// <summary>The server's output is over: its process usually ends right after, and its code says why.</summary>
+    private async Task EndOfOutputAsync()
+    {
+        if (HasEnded)
+            return;
+        var why = "closed its output";
+        if (_process is not null)
+        {
+            try
+            {
+                using var exit = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                await _process.WaitForExitAsync(exit.Token);
+                why += $", exited with code {ExitCode()}";
+            }
+            // Still running, or already ended and disposed by its exit
+            catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException) { }
+        }
+        End(EndedReason(), why);
     }
 
     private static async Task DrainAsync(StreamReader errors)
@@ -146,13 +181,17 @@ public sealed class LspServer : IAsyncDisposable
 
     // --- Pages ---
 
-    public void Attach(ILspPeer peer)
+    /// <summary>A page joins. False when the server has ended: its pages were closed already, this one would never be.</summary>
+    public bool Attach(ILspPeer peer)
     {
         lock (_gate)
         {
+            if (HasEnded)
+                return false;
             if (!_peers.Contains(peer))
                 _peers.Add(peer);
             LastActivity = DateTime.UtcNow;
+            return true;
         }
     }
 
@@ -388,7 +427,7 @@ public sealed class LspServer : IAsyncDisposable
                 if (message is not null)
                     await FromServerAsync(message);
             }
-            End(LspCloseReasons.Exited, "closed its output");
+            await EndOfOutputAsync();
         }
         catch (InvalidDataException ex)
         {
@@ -396,7 +435,7 @@ public sealed class LspServer : IAsyncDisposable
         }
         catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
         {
-            End(LspCloseReasons.Exited, "closed its output");
+            await EndOfOutputAsync();
         }
     }
 
