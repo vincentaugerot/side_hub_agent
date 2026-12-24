@@ -20,23 +20,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Both Macs on one machine: macOS runners are scarce at times, and the release waits for every platform.
           - os: macos-latest
-            rid: osx-arm64
-            artifact: sidehub-agent-osx-arm64
-          - os: macos-latest
-            rid: osx-x64
-            artifact: sidehub-agent-osx-x64
+            rids: osx-arm64 osx-x64
+            artifact: sidehub-agent-osx
           - os: windows-latest
-            rid: win-x64
+            rids: win-x64
             artifact: sidehub-agent-win-x64
           - os: windows-latest
-            rid: win-arm64
+            rids: win-arm64
             artifact: sidehub-agent-win-arm64
           - os: ubuntu-latest
-            rid: linux-x64
+            rids: linux-x64
             artifact: sidehub-agent-linux-x64
           - os: ubuntu-latest
-            rid: linux-arm64
+            rids: linux-arm64
             artifact: sidehub-agent-linux-arm64
 
     runs-on: ${{ matrix.os }}
@@ -65,44 +63,16 @@ jobs:
           fi
           echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
 
-      - name: Publish Agent
-        shell: bash
-        env:
-          RID: ${{ matrix.rid }}
-        run: |
-          dotnet publish SideHub.Agent -c Release -r "$RID" --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true "-p:Version=$VERSION" -o ./publish
-
-      - name: Publish CLI
-        shell: bash
-        env:
-          RID: ${{ matrix.rid }}
-        run: |
-          dotnet publish SideHub.Cli -c Release -r "$RID" --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true "-p:Version=$VERSION" -o ./publish-cli
-
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      # node_modules ships in the archive so installs never resolve packages from the registry.
-      # npm ci installs exactly the lockfile (integrity-checked); --ignore-scripts skips node-pty's
-      # install scripts, which are only needed to compile from source: every target has a prebuild.
-      - name: Bundle pty-helper dependencies
+      - name: Build
         shell: bash
-        working-directory: publish/pty-helper
         env:
-          RID: ${{ matrix.rid }}
-        run: |
-          npm ci --omit=dev --ignore-scripts
-          case "$RID" in
-            osx-*) platform=darwin ;;
-            win-*) platform=win32 ;;
-            *) platform=linux ;;
-          esac
-          prebuild="$platform-${RID##*-}"
-          test -d "node_modules/node-pty/prebuilds/$prebuild"
-          # Only this platform's native prebuild is needed
-          find node_modules/node-pty/prebuilds -mindepth 1 -maxdepth 1 ! -name "$prebuild" -exec rm -rf {} +
+          RIDS: ${{ matrix.rids }}
+        run: for rid in $RIDS; do .github/build-release.sh "$rid"; done
 
       # Authenticode signature (Azure Artifact Signing) of what Windows runs from the archive, so SmartScreen and
       # Smart App Control see a known publisher instead of an unknown executable. Turned on by the
@@ -171,20 +141,6 @@ jobs:
           & publish\sidehub-agent.exe help | Out-Null
           if ($LASTEXITCODE -ne 0) { Write-Output "::error::signed sidehub-agent.exe does not start"; exit 1 }
 
-      - name: Create tar.gz archive (Unix)
-        if: runner.os != 'Windows'
-        run: |
-          cd publish
-          mv sidehub-agent sidehub-agent-binary
-          mkdir -p package
-          mv sidehub-agent-binary package/sidehub-agent
-          cp ../publish-cli/sidehub-cli package/sidehub-cli
-          cp -r pty-helper package/
-          cp -r cli-wrappers package/
-          cp -r ../contrib package/
-          cd package
-          tar -czvf ../${{ matrix.artifact }}.tar.gz *
-
       - name: Create zip archive (Windows)
         if: runner.os == 'Windows'
         run: |
@@ -201,7 +157,11 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.artifact }}
-          path: ./publish/${{ matrix.artifact }}.*
+          # The first is the archives of macOS and Linux, the second the zip of Windows
+          path: |
+            ./dist/*
+            ./publish/${{ matrix.artifact }}.zip
+          if-no-files-found: error
 
   release:
     needs: build
