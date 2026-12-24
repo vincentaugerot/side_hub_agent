@@ -17,12 +17,12 @@ public sealed class SandboxTests : IDisposable
 
     private static bool Supported => OperatingSystem.IsLinux();
 
-    private SandboxHost NewHost()
+    private SandboxHost NewHost(string agentKey = "agent-1")
     {
         var programs = Directory.CreateDirectory(Path.Combine(_root.FullName, "programs")).FullName;
         Directory.CreateDirectory(Path.Combine(programs, "cli-wrappers"));
         File.WriteAllText(Path.Combine(programs, "sidehub-cli"), "");
-        return new SandboxHost("agent-1", new QueueWorktree("agent-1", _ => { }, Path.Combine(_root.FullName, "worktrees")),
+        return new SandboxHost(agentKey, new QueueWorktree(agentKey, _ => { }, Path.Combine(_root.FullName, "worktrees")),
             () => "https://api.example.test", _ => { }, (args, _, _, _) =>
             {
                 var line = string.Join(' ', args);
@@ -42,7 +42,7 @@ public sealed class SandboxTests : IDisposable
 
     private void LogIn()
     {
-        var folder = Directory.CreateDirectory(Path.Combine(_root.FullName, "sandboxes", "agent-1", "claude", ".claude"));
+        var folder = Directory.CreateDirectory(Path.Combine(_root.FullName, "sandboxes", "logins", "claude", "credentials"));
         File.WriteAllText(Path.Combine(folder.FullName, ".credentials.json"), "{}");
     }
 
@@ -92,7 +92,7 @@ public sealed class SandboxTests : IDisposable
     }
 
     [Fact]
-    public async Task The_login_terminal_has_no_right_on_the_machine_and_sees_only_the_home_of_its_CLI()
+    public async Task The_login_terminal_has_no_right_on_the_machine_and_sees_only_the_home_and_the_login_of_its_CLI()
     {
         if (!Supported)
             return;
@@ -104,7 +104,10 @@ public sealed class SandboxTests : IDisposable
         var run = Assert.Single(_docker, line => line.StartsWith("run --detach"));
         Assert.Contains("--cap-drop ALL --security-opt no-new-privileges", run);
         Assert.Contains("--network sidehub-sandbox", run);
-        Assert.Equal(2, run.Split("--mount ").Length);
+        Assert.Equal(3, run.Split("--mount ").Length);
+        // The parent of the folder Claude Code writes in: it puts a lock there, that every sandbox must see
+        Assert.Contains($"source={Path.Combine(_root.FullName, "sandboxes", "logins", "claude")},target=/sidehub-sandbox-login ", run);
+        Assert.Contains("--env CLAUDE_SECURESTORAGE_CONFIG_DIR=/sidehub-sandbox-login/credentials ", run);
         Assert.Contains($"source={Path.Combine(_root.FullName, "sandboxes", "agent-1", "claude")},target={SandboxImage.Home}", run);
         Assert.DoesNotContain(_docker, line => line.Contains("privileged ") || line.Contains("docker.sock") || line.Contains("--network host"));
         Assert.DoesNotContain("--user 0", run);
@@ -120,6 +123,29 @@ public sealed class SandboxTests : IDisposable
 
         Assert.Empty(_held);
         Assert.Contains("rm --force container-1", _docker);
+    }
+
+    [Fact]
+    public async Task One_login_is_seen_by_every_agent_of_the_machine_which_keep_their_own_settings()
+    {
+        if (!Supported)
+            return;
+        _answer = line => new DockerResult(0, line.StartsWith("run --detach") ? "container-1" : Created, "");
+        var (first, second) = (NewHost("agent-1"), NewHost("agent-2"));
+        await second.RefreshStateAsync(askAgain: false, CancellationToken.None);
+        Assert.Empty(second.State!.Connected);
+        Assert.False(second.LoginMoved);
+
+        await first.StartLoginAsync("pty-1", "claude", CancellationToken.None);
+        LogIn();
+
+        Assert.True(second.LoginMoved);
+        Assert.True(await second.RefreshStateAsync(askAgain: true, CancellationToken.None));
+        Assert.Equal(["claude"], second.State.Connected);
+        Assert.False(second.LoginMoved);
+        await second.StartLoginAsync("pty-2", "claude", CancellationToken.None);
+        Assert.All(["agent-1", "agent-2"], agent =>
+            Assert.True(File.Exists(Path.Combine(_root.FullName, "sandboxes", agent, "claude", ".claude", "settings.json"))));
     }
 
     [Fact]

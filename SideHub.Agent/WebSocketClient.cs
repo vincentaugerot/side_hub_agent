@@ -137,8 +137,10 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
     // agent.connected.supervised as last sent: `service install --all` restarts no agent, so it is checked again
     private Timer? _rebootCheckTimer;
     private Timer? _sandboxCheckTimer;
+    private Timer? _sandboxLoginTimer;
     private bool? _reportedSupervised;
     private static readonly TimeSpan RebootCheckInterval = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan SandboxLoginInterval = TimeSpan.FromSeconds(5);
     // Agent-owned 0700 folder holding the notification FIFOs (see NotifyFifo).
     private readonly string _fifoDirectory;
     private readonly string _fifoAgentKey;
@@ -1562,9 +1564,15 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
                     await SendConnectedMessageAsync(ct);
             }),
             null, RebootCheckInterval, RebootCheckInterval);
-        // Docker started, installed or stopped meanwhile, or the sandbox logged in from elsewhere
+        // Docker started, installed or stopped meanwhile
         _sandboxCheckTimer ??= new Timer(
             _ => RunInBackground("sandbox check", () => RefreshSandboxAsync(askAgain: false, ct)), null, TimeSpan.Zero, RebootCheckInterval);
+        // Logged in from another agent of this machine: said soon, or its user would be asked to log in again here
+        _sandboxLoginTimer ??= new Timer(_ =>
+        {
+            if (_sandboxes.LoginMoved)
+                RunInBackground("sandbox login", () => RefreshSandboxAsync(askAgain: true, ct));
+        }, null, SandboxLoginInterval, SandboxLoginInterval);
         RunInBackground("sandbox leftovers", () => _sandboxes.CleanLeftoversAsync(ct));
         RunInBackground("startup checks", () => ReportStartupProblemsAsync(ct));
 
@@ -3905,6 +3913,8 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
         _rebootCheckTimer = null;
         _sandboxCheckTimer?.Dispose();
         _sandboxCheckTimer = null;
+        _sandboxLoginTimer?.Dispose();
+        _sandboxLoginTimer = null;
         // The application of a local test execution does not outlive the agent that started it.
         await _testApp.DisposeAsync();
         await _lsp.DisposeAsync();

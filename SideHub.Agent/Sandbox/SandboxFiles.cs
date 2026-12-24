@@ -4,7 +4,8 @@ namespace SideHub.Agent.Sandbox;
 
 /// <summary>
 /// The files of the sandboxes on this machine: <c>~/.sidehub/sandboxes/&lt;agentId&gt;/</c> holds the home of each CLI
-/// (<c>claude/</c>: its login and its conversations) and one folder per terminal (<c>sessions/&lt;ptySessionId&gt;/</c>).
+/// (<c>claude/</c>: its settings and its conversations) and one folder per terminal (<c>sessions/&lt;ptySessionId&gt;/</c>);
+/// <c>~/.sidehub/sandboxes/logins/</c> holds the login of each CLI, shared by the agents of this machine.
 /// What is in a home or a clone was written by a session that is not trusted, and the agent often runs as root: it is only
 /// opened through <see cref="OpenRead"/>, which follows no link and never waits on a FIFO.
 /// </summary>

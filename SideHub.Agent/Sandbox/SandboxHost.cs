@@ -50,7 +50,7 @@ public sealed record SandboxTerminal(
 
 /// <summary>
 /// The sandboxes of an agent (Linux, Claude Code): one container per terminal, that sees a clone of the queue's work and
-/// the CLI's own home, and nothing else of the machine. The clone stands alone, never a worktree: writing in a worktree's
+/// the CLI's own home, and nothing else of the machine but the login all its sandboxes share. The clone stands alone, never a worktree: writing in a worktree's
 /// main repository lets a session have the machine run a hook. Its commits come back through a throwaway container
 /// (<see cref="BringBackAsync"/>), so git of the machine never runs in what the session wrote.
 /// </summary>
@@ -67,6 +67,18 @@ public sealed class SandboxHost
     private const string Lifeline = "trap '' HUP TERM; until [ -p /tmp/.sidehub-agent ]; do sleep 0.05; done; exec cat > /tmp/.sidehub-agent";
     /// <summary>Where the clone is in the containers that read it. Not a path of this machine.</summary>
     private const string ReadPath = "/sidehub-sandbox-clone";
+    /// <summary>Where the login of the CLI is in the containers.</summary>
+    private const string LoginPath = "/sidehub-sandbox-login";
+    /// <summary>
+    /// The folder of the login, in the one that is mounted: Claude Code puts the lock of its writes beside it
+    /// (<c>credentials.lock</c>), and the sandboxes of two agents must see each other's.
+    /// </summary>
+    private const string LoginFolder = "credentials";
+    /// <summary>
+    /// Has Claude Code keep its login, and nothing else, out of its home. A link to a shared file does not: its first
+    /// renewal replaces the link by a file.
+    /// </summary>
+    private const string LoginVariable = "CLAUDE_SECURESTORAGE_CONFIG_DIR";
     /// <summary>Where the images pasted in the terminal are, for its CLI to read them.</summary>
     public const string ImagesDirectory = "/tmp/sidehub-images";
     /// <summary>The container's user when the agent is root: no account of the machine has it.</summary>
@@ -82,6 +94,7 @@ public sealed class SandboxHost
     private readonly Func<IReadOnlyList<string>, IDisposable?> _hold;
     private readonly QueueWorktree _worktree;
     private readonly Func<string> _apiUrl;
+    private readonly string _logins;
     private readonly uint _user = SandboxUser;
     private readonly uint _group = SandboxUser;
     private readonly bool _root = true;
@@ -93,6 +106,7 @@ public sealed class SandboxHost
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _sessions = new();
     private readonly SemaphoreSlim _startup = new(1, 1);
     private bool _cleaned;
+    private bool _loginSeen;
 
     public SandboxHost(string agentKey, QueueWorktree worktree, Func<string> apiUrl, Action<string> log, DockerRunner? docker = null,
         string? programs = null, string? baseDirectory = null, Func<IReadOnlyList<string>, IDisposable?>? hold = null)
@@ -106,10 +120,14 @@ public sealed class SandboxHost
         if (OperatingSystem.IsLinux() && geteuid() is var user and not 0)
             (_user, _group, _root) = (user, getegid(), false);
         _image = new SandboxImage(_docker, log, _user, programs);
-        Root = Path.Combine(baseDirectory ?? SandboxFiles.BaseDirectory, agentKey);
+        var all = baseDirectory ?? SandboxFiles.BaseDirectory;
+        Root = Path.Combine(all, agentKey);
+        _logins = Path.Combine(all, "logins");
     }
 
     private string Root { get; }
+    /// <summary>The login of a CLI, the same for every agent of this machine: its user logs in once.</summary>
+    private string Login(string cli) => Path.Combine(_logins, cli);
     private string Home(string cli) => Path.Combine(Root, cli);
     private string Session(string ptySessionId) => Path.Combine(Root, "sessions", ptySessionId);
     private string Clone(string ptySessionId) => Path.Combine(Session(ptySessionId), "repo");
@@ -135,6 +153,7 @@ public sealed class SandboxHost
     /// a container.</param>
     public async Task<bool> RefreshStateAsync(bool askAgain, CancellationToken ct)
     {
+        _loginSeen = HasLogin;
         var problem = await DockerProblemAsync(ct);
         var connected = problem is null && HasLogin
             && (!askAgain && State?.Connected.Contains(Claude) == true || !await _image.ExistsAsync(ct) || await IsConnectedAsync(ct));
@@ -160,19 +179,26 @@ public sealed class SandboxHost
     }
 
     /// <summary>Whether its login file is there, never what it holds: without one, no image is needed to answer.</summary>
-    private bool HasLogin => File.Exists(Path.Combine(Home(Claude), ".claude", ".credentials.json"));
+    private bool HasLogin => File.Exists(Path.Combine(Login(Claude), LoginFolder, ".credentials.json"));
+
+    /// <summary>The login came or went since the last <see cref="RefreshStateAsync"/>, from any agent of this machine.</summary>
+    public bool LoginMoved => HasLogin != _loginSeen;
 
     /// <summary>Asked to Claude Code itself, in a container without network.</summary>
     private async Task<bool> IsConnectedAsync(CancellationToken ct)
     {
         var status = await _docker(
-            ["run", "--rm", "--network", "none", .. Confinement(), "--mount", Mount(Home(Claude), SandboxImage.Home),
-             "--env", $"HOME={SandboxImage.Home}", _image.Tag, "claude", "auth", "status"],
+            ["run", "--rm", "--network", "none", .. Confinement(), .. ClaudeHome(), _image.Tag, "claude", "auth", "status"],
             TimeSpan.FromSeconds(20), null, ct);
         return status.Succeeded;
     }
 
-    /// <summary>The terminal the user logs Claude Code in: its real login, in the home the next sandboxes will have.</summary>
+    /// <summary>The home of Claude Code and its login, for a container that runs it.</summary>
+    private string[] ClaudeHome() =>
+        ["--mount", Mount(Home(Claude), SandboxImage.Home), "--mount", Mount(Login(Claude), LoginPath),
+         "--env", $"HOME={SandboxImage.Home}", "--env", $"{LoginVariable}={LoginPath}/{LoginFolder}"];
+
+    /// <summary>The terminal the user logs Claude Code in: its real login, that the next sandboxes of this machine will have.</summary>
     /// <exception cref="SandboxRefusedException">It could not be made ready; nothing is left behind.</exception>
     public async Task<SandboxTerminal> StartLoginAsync(string ptySessionId, string cli, CancellationToken ct)
     {
@@ -224,6 +250,7 @@ public sealed class SandboxHost
         if (await _image.EnsureAsync(ct) is { } unbuilt)
             throw new SandboxRefusedException(SandboxRefusals.ImageFailed, unbuilt);
         await PrepareHomeAsync(ct);
+        await PrepareLoginAsync(ct);
         var network = await _docker(["network", "inspect", SandboxNetwork.Name], Quick, null, ct);
         if (!network.Succeeded)
         {
@@ -254,6 +281,27 @@ public sealed class SandboxHost
             """{"permissions":{"defaultMode":"acceptEdits","allow":["Bash","Edit","Write","NotebookEdit","WebFetch","WebSearch"]}}""", ct);
         await OwnAsync(draft, ct);
         Directory.Move(draft, home);
+    }
+
+    /// <summary>The folder of the login, still without one.</summary>
+    private async Task PrepareLoginAsync(CancellationToken ct)
+    {
+        var login = Login(Claude);
+        if (Directory.Exists(login))
+            return;
+        PrivateFiles.CreateDirectory(_logins);
+        var draft = $"{login}.{Guid.NewGuid():N}";
+        Directory.CreateDirectory(Path.Combine(draft, LoginFolder));
+        await OwnAsync(draft, ct);
+        try
+        {
+            Directory.Move(draft, login);
+        }
+        catch (IOException) when (Directory.Exists(login))
+        {
+            // Another agent of this machine just made it.
+            DeleteDirectory(draft);
+        }
     }
 
     /// <summary>A clone of the queue's branch as it is now, or the one the terminal had before the agent restarted.</summary>
@@ -295,9 +343,8 @@ public sealed class SandboxHost
              "--label", $"{SandboxImage.Label}=session", "--label", $"{AgentLabel}={_agentKey}",
              .. Confinement(), "--pids-limit", "1024", "--memory", Memory(), "--memory-swap", Memory(),
              "--network", SandboxNetwork.Name, "--sysctl", "net.ipv6.conf.all.disable_ipv6=1",
-             "--mount", Mount(Home(Claude), SandboxImage.Home),
-             .. mounts.SelectMany(m => new[] { "--mount", Mount(m.Source, m.Target) }),
-             "--workdir", folder, "--env", $"HOME={SandboxImage.Home}",
+             .. ClaudeHome(), .. mounts.SelectMany(m => new[] { "--mount", Mount(m.Source, m.Target) }),
+             "--workdir", folder,
              "--entrypoint", "sh", _image.Tag, "-c", MainProcess],
             TimeSpan.FromSeconds(30), null, ct);
         if (!started.Succeeded)
