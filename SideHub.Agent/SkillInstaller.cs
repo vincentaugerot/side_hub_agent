@@ -258,6 +258,7 @@ any other reference appears as its caption, so write a caption that still makes 
 - `sidehub-cli task comment [<taskId>] --text "..."`: Comment on the current task
 - `sidehub-cli task blocker [<taskId>] --reason "..."`: Report a blocker on the current task
 - `sidehub-cli task done [<taskId>] [--summary "..."] [--open-point "..."]`: Mark the current task as finished (when you were asked to, at the very end of the task); `--open-point` is only for what waits for an answer or an action of the person
+- `sidehub-cli task resolve-open-point <taskId>` (user): Mark the point left open on a finished task as resolved, once the user says it is dealt with; its status does not change
 
 ### Acting for the user
 

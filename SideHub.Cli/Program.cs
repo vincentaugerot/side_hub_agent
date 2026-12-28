@@ -105,6 +105,7 @@ if (args.Length < 2 && !isWhoami)
     Console.Error.WriteLine("  task blocker [<taskId>] --reason \"...\"");
     Console.Error.WriteLine("  task done [<taskId>] [--summary \"...\"] [--open-point \"...\"]");
     Console.Error.WriteLine("  task resolve-blocker <taskId>");
+    Console.Error.WriteLine("  task resolve-open-point <taskId>   (from a terminal the user opened)");
     Console.Error.WriteLine("  task drive-link-add <taskId> --item <driveItemId>");
     Console.Error.WriteLine("  task drive-link-remove <taskId> --item <driveItemId>");
     Console.Error.WriteLine("  task search --query \"...\" [--status <s>] [--type <t>]");
@@ -238,7 +239,7 @@ var writeActions = new HashSet<string>
     "append-row", "set-cell", "delete-row", "add-column",
     "move", "mkdir", "upload", "restore",
     "add-step", "update-step", "delete-step", "reorder-steps", "run",
-    "status", "drive-link-add", "drive-link-remove", "resolve-blocker",
+    "status", "drive-link-add", "drive-link-remove", "resolve-blocker", "resolve-open-point",
     "exec",
     "import", "duplicate", "cancel", "retry", "step-override", "validate-step",
     "decide", "peer", "approve", "reject", "request-changes", "tool",
@@ -305,6 +306,7 @@ try
         ("task", "blocker") => await TaskCommands.BlockerAsync(client, restArgs, taskId, jsonOutput),
         ("task", "done") => await TaskCommands.DoneAsync(client, restArgs, taskId, jsonOutput),
         ("task", "resolve-blocker") => await TaskCommands.ResolveBlockerAsync(client, restArgs, jsonOutput),
+        ("task", "resolve-open-point") => await TaskCommands.ResolveOpenPointAsync(client, restArgs, jsonOutput),
         ("task", "drive-link-add") => await TaskCommands.DriveLinkAddAsync(client, restArgs, jsonOutput),
         ("task", "drive-link-remove") => await TaskCommands.DriveLinkRemoveAsync(client, restArgs, jsonOutput),
         ("task", "search") => await TaskCommands.SearchAsync(client, restArgs, jsonOutput),

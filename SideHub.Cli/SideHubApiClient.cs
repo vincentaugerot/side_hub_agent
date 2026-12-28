@@ -523,6 +523,14 @@ public class SideHubApiClient : IDisposable
         await EnsureSuccessAsync(resp);
     }
 
+    /// <summary>The user dealt with the point an agent left open on the task: refused to a run and to a queued task.</summary>
+    public async Task<JsonElement> ResolveTaskOpenPointAsync(string taskId)
+    {
+        var resp = await _http.DeleteAsync($"api/workspaces/{_workspaceId}/tasks/{taskId}/open-point");
+        await EnsureSuccessAsync(resp);
+        return await resp.Content.ReadFromJsonAsync<JsonElement>();
+    }
+
     public async Task<JsonElement> SearchTasksAsync(string query, string? status, string? type)
     {
         var url = $"api/tasks/search?query={Uri.EscapeDataString(query)}";

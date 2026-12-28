@@ -386,6 +386,22 @@ public static class TaskCommands
         return 0;
     }
 
+    public static async Task<int> ResolveOpenPointAsync(SideHubApiClient client, string[] args, bool json)
+    {
+        var taskId = args.FirstOrDefault(a => !a.StartsWith("--"));
+        if (string.IsNullOrEmpty(taskId))
+        {
+            Console.Error.WriteLine("Usage: sidehub-cli task resolve-open-point <taskId>");
+            return 1;
+        }
+
+        var resolved = await client.ResolveTaskOpenPointAsync(taskId);
+
+        if (json) Console.WriteLine(resolved.GetRawText());
+        else Console.WriteLine($"Resolved the open point of task {taskId}: {resolved.GetProperty("text").GetString()}");
+        return 0;
+    }
+
     public static async Task<int> SearchAsync(SideHubApiClient client, string[] args, bool json)
     {
         var query = GetOption(args, "--query");

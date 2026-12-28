@@ -31,6 +31,29 @@ public sealed class CliWriteCommandsTests : IDisposable
         _api.Dispose();
     }
 
+    // --- Tasks ---
+
+    [Fact]
+    public async Task Task_resolve_open_point_deletes_the_open_point_of_the_task()
+    {
+        _api.Respond("/open-point", """{"text":"Which price?","resolvedAt":"2026-12-28T10:00:00Z","resolvedByEmail":"ana@example.com"}""");
+
+        Assert.Equal(0, await TaskCommands.ResolveOpenPointAsync(_client, ["t-1"], json: false));
+
+        Assert.Equal($"DELETE /api/workspaces/{WorkspaceId}/tasks/t-1/open-point", Assert.Single(_api.Methods));
+    }
+
+    [Fact]
+    public async Task Task_resolve_open_point_shows_the_refusal_of_a_queued_task_and_asks_for_a_task_id()
+    {
+        _api.Respond("/open-point", """{"error":"Open a terminal from SideHub."}""", HttpStatusCode.Forbidden);
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => TaskCommands.ResolveOpenPointAsync(_client, ["t-1"], json: false));
+        Assert.StartsWith("Open a terminal from SideHub.", error.Message);
+
+        Assert.Equal(1, await TaskCommands.ResolveOpenPointAsync(_client, ["--json"], json: true));
+        Assert.Single(_api.Calls);
+    }
+
     // --- Reviews ---
 
     [Theory]
