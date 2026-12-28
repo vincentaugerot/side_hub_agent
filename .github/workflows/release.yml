@@ -21,7 +21,8 @@ jobs:
       matrix:
         include:
           # Both Macs on one machine: macOS runners are scarce at times, and the release waits for every platform.
-          - os: macos-latest
+          # An Intel one: on 2026-12-28 no arm64 machine came in two hours. .NET builds osx-arm64 from it as well.
+          - os: macos-26-intel
             rids: osx-arm64 osx-x64
             artifact: sidehub-agent-osx
           - os: windows-latest
