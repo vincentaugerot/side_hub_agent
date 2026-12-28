@@ -978,6 +978,75 @@ public class SideHubApiClient : IDisposable
         PostAsync($"api/campaigns/{Uri.EscapeDataString(campaignId)}/contacts/{Uri.EscapeDataString(siren)}/events",
             new { kind, messageKey, text, intent, month });
 
+    // --- Campaigns and companies, for the person of the terminal (refused to runs and queued tasks) ---
+
+    public Task<JsonElement> ListCampaignsAsync() => ReadAsync($"api/campaigns?workspaceIds={_workspaceId}");
+
+    /// <summary><c>{ workspace: [...], sideHub: [...] }</c>.</summary>
+    public Task<JsonElement> ListCampaignTemplatesAsync(string language) =>
+        ReadAsync($"api/campaign-templates?workspaceIds={_workspaceId}&lang={language}");
+
+    /// <summary>The template read for this workspace: questions, automations, what is missing, why it cannot be installed.</summary>
+    public Task<JsonElement> ReadCampaignTemplateAsync(string source, string id, string language) =>
+        ReadAsync($"api/workspaces/{_workspaceId}/campaign-templates/{source}/{Uri.EscapeDataString(id)}?lang={language}");
+
+    /// <summary>The same for the text of a <c>sidehub.campaign/v1</c> file.</summary>
+    public Task<JsonElement> ReadCampaignTemplateFileAsync(string document) =>
+        PostAsync($"api/workspaces/{_workspaceId}/campaign-templates/read", new { document });
+
+    public Task<JsonElement> CreateCampaignAsync(object body) => PostAsync($"api/workspaces/{_workspaceId}/campaigns", body);
+
+    public Task<JsonElement> CreateCampaignFromTemplateAsync(object body) =>
+        PostAsync($"api/workspaces/{_workspaceId}/campaigns/from-template", body);
+
+    public Task<JsonElement> UpdateCampaignAsync(string campaignId, object body) =>
+        SendJsonAsync(HttpMethod.Patch, $"api/campaigns/{campaignId}", body);
+
+    /// <summary><paramref name="action"/>: start, pause or resume.</summary>
+    public Task<JsonElement> ChangeCampaignAsync(string campaignId, string action) => PostAsync($"api/campaigns/{campaignId}/{action}", null);
+
+    public Task<JsonElement> AttachCampaignAutomationAsync(string campaignId, string workflowId) =>
+        PostAsync($"api/campaigns/{campaignId}/automations", new { workflowId });
+
+    public Task<JsonElement> DetachCampaignAutomationAsync(string campaignId, string workflowId) =>
+        SendJsonAsync(HttpMethod.Delete, $"api/campaigns/{campaignId}/automations/{workflowId}", null);
+
+    public Task<JsonElement> ListContactsAsync() => ReadAsync($"api/contacts?workspaceIds={_workspaceId}");
+
+    /// <summary>The card of a company: <c>{ contact, comments, canWrite }</c>, as every change below gives it back.</summary>
+    public Task<JsonElement> GetContactAsync(string contactId) => ReadAsync($"api/contacts/{contactId}");
+
+    /// <summary><c>{ contactId, existed, addedToCampaign, refused }</c>.</summary>
+    public Task<JsonElement> AddContactAsync(object body) => PostAsync($"api/workspaces/{_workspaceId}/contacts", body);
+
+    public Task<JsonElement> SetContactPhoneAsync(string contactId, string phone) =>
+        SendJsonAsync(HttpMethod.Put, $"api/contacts/{contactId}/phone", new { phone });
+
+    public Task<JsonElement> CommentContactAsync(string contactId, string kind, string? text, string? remindOn) =>
+        PostAsync($"api/contacts/{contactId}/comments", new { kind, text, remindOn });
+
+    public Task<JsonElement> CloseContactReminderAsync(string commentId) => PostAsync($"api/contact-comments/{commentId}/reminder/done", null);
+
+    public Task<JsonElement> PostponeContactReminderAsync(string commentId, string on) =>
+        PostAsync($"api/contact-comments/{commentId}/reminder/postpone", new { on });
+
+    public Task<JsonElement> RefuseContactAsync(string contactId) => PostAsync($"api/contacts/{contactId}/refuse", null);
+
+    private async Task<JsonElement> ReadAsync(string url)
+    {
+        var resp = await _http.GetAsync(url);
+        await EnsureSuccessAsync(resp);
+        return await resp.Content.ReadFromJsonAsync<JsonElement>();
+    }
+
+    private async Task<JsonElement> SendJsonAsync(HttpMethod method, string url, object? body)
+    {
+        using var request = new HttpRequestMessage(method, url) { Content = body is null ? null : JsonContent.Create(body) };
+        var resp = await _http.SendAsync(request);
+        await EnsureSuccessAsync(resp);
+        return await resp.Content.ReadFromJsonAsync<JsonElement>();
+    }
+
     // --- Outgoing commits ---
 
     public async Task<JsonElement> GetOutgoingCommitsAsync(string agentId)

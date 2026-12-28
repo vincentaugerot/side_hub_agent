@@ -67,7 +67,7 @@ public sealed class CliCampaignCommandsTests : IDisposable
     {
         var error = Assert.Throws<FormatException>(() => CampaignCommands.ReadContacts("company,email\nAcme,contact@acme.fr\n"));
 
-        Assert.Contains("siren, company, commune, website, email", error.Message);
+        Assert.Contains("siren, company, commune, website, email, phone", error.Message);
     }
 
     [Fact]
@@ -89,6 +89,16 @@ public sealed class CliCampaignCommandsTests : IDisposable
         var file = CampaignCommands.ReadContacts("""{ "contacts": [ { "siren": "123456789", "company": "Acme" } ] }""");
 
         Assert.Equal("Acme", Assert.Single(file.Contacts).Company);
+    }
+
+    [Fact]
+    public void The_public_phone_number_is_read_from_both()
+    {
+        var expected = new CampaignContactRow("123456789", "Acme", null, null, null, "05 55 12 34 56");
+
+        Assert.Equal(expected, Assert.Single(CampaignCommands.ReadContacts("siren,company,Phone\n123456789,Acme,05 55 12 34 56\n").Contacts));
+        Assert.Equal(expected, Assert.Single(CampaignCommands.ReadContacts(
+            """[ { "siren": "123456789", "company": "Acme", "phone": "05 55 12 34 56" } ]""").Contacts));
     }
 
     [Theory]

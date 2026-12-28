@@ -6,7 +6,7 @@ using System.Text.Json;
 namespace SideHub.Cli.Commands;
 
 /// <summary>One company of an import: its SIREN is its key, its address a generic one (contact@), never a person's.</summary>
-public sealed record CampaignContactRow(string? Siren, string? Company, string? Commune, string? Website, string? Email);
+public sealed record CampaignContactRow(string? Siren, string? Company, string? Commune, string? Website, string? Email, string? Phone = null);
 
 /// <summary>The companies a file names, and the columns (or JSON properties) it has that are none of theirs.</summary>
 public sealed record CampaignContactsFile(IReadOnlyList<CampaignContactRow> Contacts, IReadOnlyList<string> IgnoredColumns);
@@ -24,7 +24,7 @@ public static class CampaignCommands
     /// <summary>The most companies the API takes in one call: a bigger file is sent in chunks of that size.</summary>
     public const int BatchSize = 500;
 
-    private static readonly string[] Fields = ["siren", "company", "commune", "website", "email"];
+    private static readonly string[] Fields = ["siren", "company", "commune", "website", "email", "phone"];
     private static readonly string[] States = ["pending", "to-validate", "sent", "replied", "refused", "bounced"];
     private static readonly string[] Intents = ["meeting", "later", "no"];
 
@@ -66,6 +66,13 @@ public static class CampaignCommands
             return 0;
         }
 
+        Print(campaign);
+        return 0;
+    }
+
+    /// <summary>What a campaign is and where it stands; a run is only given the first lines.</summary>
+    internal static void Print(JsonElement campaign)
+    {
         Console.WriteLine($"Campaign:      {Plain(Prop(campaign, "name"))} ({Prop(campaign, "id")})");
         Console.WriteLine($"Type:          {Prop(campaign, "type") ?? "-"}");
         Console.WriteLine($"Status:        {Prop(campaign, "status") ?? "-"}");
@@ -76,7 +83,26 @@ public static class CampaignCommands
             Console.WriteLine($"Lists to validate: {lists}");
         if (Prop(campaign, "repliesToHandle") is { } replies)
             Console.WriteLine($"Replies to handle: {replies}");
-        return 0;
+        if (campaign.TryGetProperty("goal", out var goal) && goal.ValueKind == JsonValueKind.Object)
+            Console.WriteLine($"Result:        {(campaign.TryGetProperty("result", out var result) ? Int(result, "value") : 0)} of {Int(goal, "target")} {Prop(goal, "measure")}");
+        if (Prop(campaign, "endsOn") is { } endsOn)
+            Console.WriteLine($"Ends on:       {endsOn}{(Prop(campaign, "isDue") == "true" ? " (reached: the user decides in SideHub to continue, change or stop it)" : "")}");
+        var automations = Items(campaign, "automations");
+        if (automations.Count > 0)
+            Console.WriteLine("Automations:");
+        foreach (var automation in automations)
+        {
+            var launches = Items(automation, "launches").Select(l =>
+                (Prop(l, "cron") is { } cron ? $"{Plain(Prop(l, "label") ?? cron)} ({Prop(l, "timeZone") ?? "UTC"})"
+                    : Prop(l, "sourceWorkflowName") is { } source ? $"after {Plain(source)}" : Prop(l, "kind") ?? "")
+                + (Prop(l, "isActive") == "true" ? "" : ", off"));
+            Console.WriteLine($"  {Prop(automation, "workflowId")}  {Plain(Prop(automation, "name"))}: {string.Join("; ", launches.DefaultIfEmpty("by hand"))}");
+        }
+        var missing = Items(campaign, "missing");
+        if (missing.Count > 0)
+            Console.WriteLine("Still missing before it can start:");
+        foreach (var item in missing)
+            Console.WriteLine($"  {(Prop(item, "kind") == "secret" ? "secret" : "MCP server")} {Plain(Prop(item, "name"))}, for {Plain(Prop(item, "workflowName"))} ({Prop(item, "workflowId")})");
     }
 
     /// <summary><c>campaign contacts [--state &lt;state&gt;]</c>: the companies of the campaign and where each stands.</summary>
@@ -118,7 +144,7 @@ public static class CampaignCommands
             var last = entry is { } e && e.TryGetProperty("lastEvent", out var ev) && ev.ValueKind == JsonValueKind.Object
                 ? $"{Prop(ev, "kind")}{(Prop(ev, "messageKey") is { } key ? $" {key}" : "")} {Day(Prop(ev, "at"))}"
                 : "-";
-            var details = new[] { Prop(contact, "commune"), Prop(contact, "email"), Prop(contact, "website") }
+            var details = new[] { Prop(contact, "commune"), Prop(contact, "email"), Prop(contact, "phone"), Prop(contact, "website") }
                 .Where(d => !string.IsNullOrWhiteSpace(d)).Select(Plain);
             var waits = entry is { } w && w.TryGetProperty("replyWaits", out var rw) && rw.ValueKind == JsonValueKind.True ? " (reply to handle)" : "";
             Console.WriteLine($"{Plain(Prop(contact, "siren")),-10} {stateText,-12} {Plain(last),-30} {Plain(Prop(contact, "company"))}{waits}");
@@ -137,7 +163,7 @@ public static class CampaignCommands
     public static async Task<int> ImportAsync(SideHubApiClient client, string[] args, bool json)
     {
         const string usage = "Usage: sidehub-cli campaign contacts-import <file.json|file.csv|-> [--campaign <id>]\n"
-            + "       a JSON array of { siren, company, commune, website, email }, or a CSV whose header row names those columns";
+            + "       a JSON array of { siren, company, commune, website, email, phone }, or a CSV whose header row names those columns";
         if (CommandArgs.Parse(args, ["--campaign"]) is not { } options || options.Positional is not { } path)
         {
             Console.Error.WriteLine(usage);
@@ -359,7 +385,7 @@ public static class CampaignCommands
 
     /// <summary>
     /// The companies a JSON array (or <c>{ "contacts": [...] }</c>) or a CSV with a header row names, by the field names
-    /// <c>siren, company, commune, website, email</c> in any case. A CSV is separated by commas, semicolons or tabs, as
+    /// <c>siren, company, commune, website, email, phone</c> in any case. A CSV is separated by commas, semicolons or tabs, as
     /// its header row is. Blank lines are skipped; the server checks each company.
     /// </summary>
     /// <exception cref="FormatException">The text is neither, or a CSV header names no <c>siren</c> column.</exception>
@@ -406,7 +432,7 @@ public static class CampaignCommands
                 JsonValueKind.String => Blank(v.GetString()),
                 _ => v.GetRawText()
             } : null;
-            var row = new CampaignContactRow(Field("siren"), Field("company"), Field("commune"), Field("website"), Field("email"));
+            var row = new CampaignContactRow(Field("siren"), Field("company"), Field("commune"), Field("website"), Field("email"), Field("phone"));
             if (!IsEmpty(row))
                 contacts.Add(row);
         }
@@ -433,7 +459,7 @@ public static class CampaignCommands
         }
 
         var contacts = records.Skip(1)
-            .Select(r => new CampaignContactRow(Cell(r, "siren"), Cell(r, "company"), Cell(r, "commune"), Cell(r, "website"), Cell(r, "email")))
+            .Select(r => new CampaignContactRow(Cell(r, "siren"), Cell(r, "company"), Cell(r, "commune"), Cell(r, "website"), Cell(r, "email"), Cell(r, "phone")))
             .Where(row => !IsEmpty(row))
             .ToList();
         return new CampaignContactsFile(contacts, ignored);
@@ -519,9 +545,10 @@ public static class CampaignCommands
     private sealed record ImportError(int Index, string? Siren, string Error);
 
     private static bool IsEmpty(CampaignContactRow row) =>
-        row.Siren is null && row.Company is null && row.Commune is null && row.Website is null && row.Email is null;
+        row.Siren is null && row.Company is null && row.Commune is null && row.Website is null && row.Email is null
+        && row.Phone is null;
 
-    private static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+    internal static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     private static bool TryGetIgnoreCase(JsonElement element, string name, out JsonElement value)
     {
@@ -539,21 +566,21 @@ public static class CampaignCommands
 
     /// <summary>Text from outside (a company, a reply) on one terminal line: control characters (escape sequences
     /// included) become spaces, so it can never drive the terminal.</summary>
-    private static string Plain(string? value) =>
+    internal static string Plain(string? value) =>
         value is null ? "" : new string(value.Select(c => char.IsControl(c) ? ' ' : c).ToArray());
 
-    private static string Day(string? at) =>
+    internal static string Day(string? at) =>
         at is not null && DateTime.TryParse(at, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out var date)
             ? date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "";
 
-    private static List<JsonElement> Items(JsonElement el, string name) =>
+    internal static List<JsonElement> Items(JsonElement el, string name) =>
         el.ValueKind == JsonValueKind.Object && el.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array
             ? v.EnumerateArray().ToList() : [];
 
-    private static int Int(JsonElement el, string name) =>
+    internal static int Int(JsonElement el, string name) =>
         el.ValueKind == JsonValueKind.Object && el.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt32() : 0;
 
-    private static string? Prop(JsonElement el, string name) =>
+    internal static string? Prop(JsonElement el, string name) =>
         el.ValueKind == JsonValueKind.Object && el.TryGetProperty(name, out var v) && v.ValueKind != JsonValueKind.Null
             ? v.ValueKind == JsonValueKind.String ? v.GetString() : v.GetRawText()
             : null;

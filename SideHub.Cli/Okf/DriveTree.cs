@@ -87,6 +87,10 @@ public static class DriveTree
         return null;
     }
 
+    /// <summary>« Vallée » as « vallee »: lowercase, without its accents, by a table (the published CLI has no culture data).</summary>
+    public static string Fold(string text) =>
+        new(text.ToLowerInvariant().Select(c => Accented.IndexOf(c) is var i and >= 0 ? Folded[i] : c).ToArray());
+
     /// <summary>Lowercase ASCII letters and digits joined by dashes, accents dropped (same as the backend's DriveSlug).</summary>
     public static string Slug(string? value)
     {
@@ -95,7 +99,7 @@ public static class DriveTree
         if (text.EndsWith(".md", StringComparison.OrdinalIgnoreCase)) text = text[..^3];
         var sb = new StringBuilder(text.Length);
         var dash = false;
-        var folded = new string(text.ToLowerInvariant().Select(c => Accented.IndexOf(c) is var i and >= 0 ? Folded[i] : c).ToArray());
+        var folded = Fold(text);
         foreach (var c in folded.Normalize(NormalizationForm.FormD))
         {
             if (CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.NonSpacingMark) continue;
