@@ -236,6 +236,99 @@ public sealed class QueueWorktreeTests : IDisposable
         Assert.Equal(Git(worktree.Path, "rev-parse", "HEAD"), Git(Remote, "rev-parse", "refs/heads/main"));
     }
 
+    private Outgoing.OutgoingCommitsReporter NewReporter(QueueWorktree worktree) =>
+        new(() => (worktree.Path, true), (_, _) => Task.FromResult(true), _ => { },
+            ct => worktree.FollowFolderUpstreamAsync(Work, ct), ct => worktree.CatchUpFolderAsync(Work, ct));
+
+    /// <summary>What the folder holds when the queue's task, which changes readme.txt and adds task.txt, is pushed.</summary>
+    [Theory]
+    [InlineData("nothing", FolderSync.Updated)]
+    [InlineData("other-file", FolderSync.Updated)]
+    [InlineData("same-file", FolderSync.LocalChanges)]
+    [InlineData("untracked-file", FolderSync.LocalChanges)]
+    [InlineData("ignored-file", FolderSync.LocalChanges)]
+    [InlineData("commit", FolderSync.LocalCommits)]
+    public async Task The_folder_follows_the_push_of_the_queue_unless_it_holds_work_in_the_way(string holds, string expected)
+    {
+        if (!GitAvailable)
+            return;
+        CloneWithRemote();
+        Commit(Work, "other.txt", "other");
+        Git(Work, "push", "-q", "origin", "main");
+        // Never stashed, even when the person's config asks for it.
+        Git(Work, "config", "merge.autoStash", "true");
+        var worktree = NewWorktree();
+        await worktree.PrepareAsync(Work, CancellationToken.None);
+        Commit(worktree.Path, "readme.txt", "changed by the task");
+        Commit(worktree.Path, "task.txt", "task");
+        var local = holds switch
+        {
+            "other-file" => "other.txt",
+            "same-file" => "readme.txt",
+            "untracked-file" or "ignored-file" => "task.txt",
+            _ => null,
+        };
+        if (local is not null)
+            File.WriteAllText(Path.Combine(Work, local), "mine");
+        if (holds == "ignored-file")
+            File.WriteAllText(Path.Combine(Work, ".git", "info", "exclude"), "task.txt\n");
+        if (holds == "commit")
+            Commit(Work, "mine.txt", "mine");
+        var before = Git(Work, "rev-parse", "HEAD");
+        var pushed = Git(worktree.Path, "rev-parse", "HEAD");
+        using var reporter = NewReporter(worktree);
+
+        var push = await reporter.PushAsync("request-1", pushed, CancellationToken.None);
+
+        Assert.Null(push.Error);
+        Assert.Equal(expected, push.Folder);
+        Assert.Equal(pushed, Git(Remote, "rev-parse", "refs/heads/main"));
+        Assert.Equal(expected == FolderSync.Updated ? pushed : before, Git(Work, "rev-parse", "HEAD"));
+        Assert.Equal("main", Git(Work, "symbolic-ref", "--short", "HEAD"));
+        if (local is not null)
+            Assert.Equal("mine", File.ReadAllText(Path.Combine(Work, local)));
+        Assert.Empty(Git(Work, "stash", "list"));
+    }
+
+    [Fact]
+    public async Task The_folder_follows_a_push_typed_in_the_worktree_too()
+    {
+        if (!GitAvailable)
+            return;
+        CloneWithRemote();
+        var worktree = NewWorktree();
+        await worktree.PrepareAsync(Work, CancellationToken.None);
+        Commit(worktree.Path, "task.txt", "task");
+        using var reporter = NewReporter(worktree);
+        await reporter.RefreshAsync(CancellationToken.None);
+        Assert.False(File.Exists(Path.Combine(Work, "task.txt")));
+
+        // "Intégrer et pousser": the CLI pushes, not the agent.
+        Git(worktree.Path, "push", "-q", "origin", "HEAD:main");
+        await reporter.RefreshAsync(CancellationToken.None);
+
+        Assert.Equal(Git(worktree.Path, "rev-parse", "HEAD"), Git(Work, "rev-parse", "HEAD"));
+        Assert.Empty(Git(Work, "status", "--porcelain"));
+    }
+
+    [Fact]
+    public async Task A_folder_moved_to_another_branch_meanwhile_is_left_alone()
+    {
+        if (!GitAvailable)
+            return;
+        CloneWithRemote();
+        var worktree = NewWorktree();
+        await worktree.PrepareAsync(Work, CancellationToken.None);
+        Commit(worktree.Path, "task.txt", "task");
+        Git(worktree.Path, "push", "-q", "origin", "HEAD:main");
+        Git(Work, "checkout", "-q", "-b", "develop");
+        var before = Git(Work, "rev-parse", "HEAD");
+
+        Assert.Null(await worktree.CatchUpFolderAsync(Work, CancellationToken.None));
+
+        Assert.Equal(before, Git(Work, "rev-parse", "HEAD"));
+    }
+
     [Fact]
     public async Task A_connection_cut_while_the_branch_is_checked_leaves_the_git_config_alone()
     {

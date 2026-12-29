@@ -55,7 +55,11 @@ public static class OutgoingCommands
         if (json)
             Console.WriteLine(SideHubApiClient.Serialize(result));
         else if (outcome == "pushed")
+        {
             Console.WriteLine($"Pushed {Short(head)}.");
+            if (ExplainFolder(Prop(result, "folder")) is { } folder)
+                Console.WriteLine(folder);
+        }
         else
         {
             Console.Error.WriteLine($"Push failed: {Explain(outcome)}");
@@ -113,6 +117,16 @@ public static class OutgoingCommands
         "rejected" => "the remote refused it (its branch moved ahead: pull first).",
         null => "no answer.",
         _ => outcome + "."
+    };
+
+    /// <summary>The agent's folder after a push of its queue's work; null when there is nothing to say.</summary>
+    private static string? ExplainFolder(string? folder) => folder switch
+    {
+        null => null,
+        "updated" => "The repository's folder on the agent's machine is up to date too.",
+        "local-commits" => "The repository's folder on the agent's machine was left as it is: its branch has commits of its own (git pull there).",
+        "local-changes" => "The repository's folder on the agent's machine was left as it is: uncommitted changes touch the same files (commit them, then git pull there).",
+        _ => "The repository's folder on the agent's machine could not be updated: git pull there.",
     };
 
     private static string? ReviewStatus(JsonElement commit) =>

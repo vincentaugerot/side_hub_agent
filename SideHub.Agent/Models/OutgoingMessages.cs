@@ -79,6 +79,12 @@ public sealed class GitPushMessage
     /// <summary>The last lines git wrote, credentials of URLs masked, capped.</summary>
     [JsonPropertyName("detail")]
     public string? Detail { get; init; }
+
+    /// <summary>After a push of the queue's worktree, what became of the branch of the agent's folder
+    /// (<see cref="FolderSync"/>); null when there was nothing to bring up to date.</summary>
+    [JsonPropertyName("folder")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Folder { get; init; }
 }
 
 public static class OutgoingErrors

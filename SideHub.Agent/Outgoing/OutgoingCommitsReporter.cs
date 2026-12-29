@@ -9,13 +9,15 @@ namespace SideHub.Agent.Outgoing;
 /// push. Pushes one at a time (<c>git.push.request</c>). The commits are read in <paramref name="place"/>'s folder: the
 /// queue's worktree once there is one (doc 71), else the agent's folder. <paramref name="beforeRead"/> runs before each
 /// read and each push: the queue's worktree puts its branch back on the folder's upstream there, so that "À pousser" and
-/// the push aim at it.
+/// the push aim at it. <paramref name="afterPush"/> runs once the commits are on the remote: the agent's folder catches up
+/// there, also when they were pushed by hand or by a CLI ("Intégrer et pousser").
 /// </summary>
 public sealed class OutgoingCommitsReporter(
     Func<(string Directory, bool QueueWorktree)> place,
     Func<GitOutgoingMessage, CancellationToken, Task<bool>> send,
     Action<string> log,
-    Func<CancellationToken, Task>? beforeRead = null) : IDisposable
+    Func<CancellationToken, Task>? beforeRead = null,
+    Func<CancellationToken, Task<string?>>? afterPush = null) : IDisposable
 {
     public static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(30);
 
@@ -24,6 +26,8 @@ public sealed class OutgoingCommitsReporter(
     private CancellationTokenSource? _polling;
     // The last state the backend received, as JSON: a state is only sent again when it differs.
     private string? _lastSent;
+    // The last state read had commits to push: none left in the next one means that they were pushed meanwhile.
+    private volatile bool _hadCommits;
 
     /// <summary>Connected: sends the state now, whatever was sent before, then polls.</summary>
     public void Start(CancellationToken ct)
@@ -69,6 +73,12 @@ public sealed class OutgoingCommitsReporter(
             var state = await OutgoingCommitsReader.ReadAsync(directory, ct);
             if (queueWorktree)
                 state = state with { WorkTree = directory };
+            if (state.Error is null)
+            {
+                if (_hadCommits && state.Ahead == 0)
+                    await CatchUpAsync(ct);
+                _hadCommits = state.Ahead > 0;
+            }
             var json = JsonSerializer.Serialize(state);
             if (json == _lastSent)
                 return;
@@ -92,13 +102,35 @@ public sealed class OutgoingCommitsReporter(
                 await beforeRead(ct);
             var result = await OutgoingCommitsReader.PushAsync(place().Directory, head, ct);
             log($"Push of {result.Branch ?? "HEAD"} to {result.Remote ?? "?"}: {result.Error ?? "pushed"}");
+            string? folder = null;
+            if (result.Error is null)
+            {
+                _hadCommits = false;
+                folder = await CatchUpAsync(ct);
+            }
             try { await RefreshAsync(ct); }
             catch (Exception ex) when (ex is not OperationCanceledException) { log($"Outgoing commits not read after the push: {ex.Message}"); }
-            return new GitPushMessage { RequestId = requestId, Error = result.Error, Detail = result.Detail };
+            return new GitPushMessage { RequestId = requestId, Error = result.Error, Detail = result.Detail, Folder = folder };
         }
         finally
         {
             _pushLock.Release();
+        }
+    }
+
+    /// <summary>The push is done whatever happens here.</summary>
+    private async Task<string?> CatchUpAsync(CancellationToken ct)
+    {
+        if (afterPush is null)
+            return null;
+        try
+        {
+            return await afterPush(ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log($"The agent's folder did not catch up after the push: {ex.Message}");
+            return FolderSync.Failed;
         }
     }
 

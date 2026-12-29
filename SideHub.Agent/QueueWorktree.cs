@@ -10,6 +10,19 @@ namespace SideHub.Agent;
 /// <param name="Base">What the branch follows (<c>origin/main</c>), named when it stays behind.</param>
 public sealed record PreparedWorktree(string Path, string Branch, string? Setup, int Behind = 0, string? Base = null);
 
+/// <summary>What became of the folder's own branch after a push of the queue's work (<see cref="QueueWorktree.CatchUpFolderAsync"/>).</summary>
+public static class FolderSync
+{
+    /// <summary>It has everything the remote branch has.</summary>
+    public const string Updated = "updated";
+    /// <summary>Left as it was: it has commits the remote branch lacks.</summary>
+    public const string LocalCommits = "local-commits";
+    /// <summary>Left as it was: files changed or created there would be overwritten.</summary>
+    public const string LocalChanges = "local-changes";
+    /// <summary>Left as it was for another reason (the agent's log says which).</summary>
+    public const string Failed = "failed";
+}
+
 /// <summary>
 /// Where the tasks of the agent's queue run (doc 71): a git worktree of the agent's repository at
 /// <c>~/.sidehub/worktrees/&lt;agentId&gt;</c>, on its own branch <c>sidehub/queue-&lt;id&gt;</c> that follows the
@@ -41,6 +54,9 @@ public sealed class QueueWorktree
     // The task waits for its terminal: a slow remote must not hold it (the last fetched state will do).
     private static readonly TimeSpan FetchTimeout = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan LocalTimeout = TimeSpan.FromSeconds(4);
+
+    // The files of the person's folder: long enough never to kill git while it writes them.
+    private static readonly TimeSpan CatchUpTimeout = TimeSpan.FromSeconds(60);
 
     private readonly Action<string> _log;
     // One preparation at a time: they all move the same worktree.
@@ -138,6 +154,66 @@ public sealed class QueueWorktree
                 return;
             if ((await FolderBranchAsync(repository.TopLevel, ct)).Upstream is { } upstream)
                 await FollowAsync(upstream, ct);
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Once the queue's work is on the remote branch, brings the folder's own branch there too, as a <c>git pull</c>
+    /// would, so that the person's <c>main</c> does not stay behind the one just pushed. Fast-forward only: never a merge
+    /// commit, a rebase nor a stash, and no file changed or created locally is overwritten, not even an ignored one
+    /// (git refuses before it writes anything). No fetch: the push moved the remote-tracking branch, which the worktree
+    /// and the folder share.
+    /// </summary>
+    /// <returns><see cref="FolderSync"/>; null when it does not apply: no worktree (the push left from the folder
+    /// itself), a detached HEAD, or a folder whose branch is not the one the queue pushes to.</returns>
+    public async Task<string?> CatchUpFolderAsync(string repositoryDirectory, CancellationToken ct)
+    {
+        if (!Exists)
+            return null;
+        await _lock.WaitAsync(ct);
+        try
+        {
+            if (await GitRepository.OpenAsync(repositoryDirectory) is not { } repository)
+                return null;
+            var top = repository.TopLevel;
+            if (await FolderBranchAsync(top, ct) is not { Branch: { } branch, Upstream: { } upstream }
+                || (await OutgoingCommitsReader.UpstreamAsync(Path, Branch, ct)).Upstream is not { } pushed
+                || (pushed.Remote, pushed.RemoteBranch) != (upstream.Remote, upstream.RemoteBranch))
+                return null;
+
+            var target = $"{upstream.Remote}/{upstream.RemoteBranch}";
+            var counts = await Git(top, LocalTimeout, ct, "rev-list", "--left-right", "--count", $"{upstream.Ref}...HEAD");
+            if (counts is not { Succeeded: true }
+                || counts.Output.Split('\t', StringSplitOptions.TrimEntries) is not [var behind, var ahead])
+                return Stays(FolderSync.Failed, FirstLine(counts?.Error) ?? "git could not compare them");
+            if (behind == "0")
+                return FolderSync.Updated;
+            if (ahead != "0")
+                return Stays(FolderSync.LocalCommits, $"it has {ahead} commit(s) of its own");
+
+            // Not cut by the connection: a git killed while it writes would leave the person's folder half updated and
+            // locked. In English, to tell local changes from any other refusal.
+            var merged = await GitCommand.RunAsync(top, CatchUpTimeout,
+                ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "--quiet", upstream.Ref],
+                ct: CancellationToken.None, environment: new Dictionary<string, string> { ["LC_ALL"] = "C" });
+            if (merged is { Succeeded: true })
+            {
+                _log($"Folder {top}: {branch} moved forward by {behind} commit(s) to {target}, like the push");
+                return FolderSync.Updated;
+            }
+            return Stays(
+                merged?.Error.Contains("would be overwritten", StringComparison.Ordinal) == true ? FolderSync.LocalChanges : FolderSync.Failed,
+                FirstLine(merged?.Error) ?? "timed out");
+
+            string Stays(string result, string reason)
+            {
+                _log($"Folder {top}: {branch} stays behind {target} ({reason})");
+                return result;
+            }
         }
         finally
         {
