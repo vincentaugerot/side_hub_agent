@@ -96,6 +96,11 @@ public class IncomingMessage
     [JsonPropertyName("rows")]
     public int? Rows { get; init; }
 
+    /// <summary>pty.start: a person opens this session, the repository's folder is brought up to date first
+    /// (<see cref="FolderUpdater"/>).</summary>
+    [JsonPropertyName("updateFolder")]
+    public bool UpdateFolder { get; init; }
+
     [JsonPropertyName("requestId")]
     public string? RequestId { get; init; }
 
@@ -343,6 +348,11 @@ public class PtyStartedMessage
     /// one and that does not say so.</summary>
     [JsonPropertyName("sandbox"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Sandbox { get; init; }
+
+    /// <summary>What the repository's folder became before this session, when there is something to say
+    /// (<see cref="FolderUpdater"/>). Ignored by older backends.</summary>
+    [JsonPropertyName("folder"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FolderUpdate? Folder { get; init; }
 }
 
 /// <summary>

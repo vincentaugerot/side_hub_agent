@@ -9,12 +9,14 @@ namespace SideHub.Agent;
 public sealed record PtySession(NodePtyExecutor Executor, string Shell, DateTime StartedAt, bool Sandbox = false)
 {
     /// <param name="reattached">The PTY was already running (reattach, or replay after a backend reconnect).</param>
-    public PtyStartedMessage StartedMessage(string ptySessionId, bool reattached) => new()
+    /// <param name="folder">What its folder became just before it started; said once, never on a later report.</param>
+    public PtyStartedMessage StartedMessage(string ptySessionId, bool reattached, FolderUpdate? folder = null) => new()
     {
         Shell = Shell,
         PtySessionId = ptySessionId,
         Reattached = reattached,
         StartedAt = StartedAt,
         Sandbox = Sandbox,
+        Folder = folder,
     };
 }

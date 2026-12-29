@@ -173,6 +173,9 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
     // Shared by the agents of this process; null when the agent runs without one (tests)
     private readonly UpdateCoordinator? _updates;
 
+    /// <summary>The agents running in this process.</summary>
+    private static readonly ConcurrentDictionary<WebSocketClient, byte> Clients = new();
+
     /// <summary>A terminal with input or output more recent than this keeps an update waiting.</summary>
     public static readonly TimeSpan TerminalActivityWindow = TimeSpan.FromMinutes(10);
 
@@ -189,6 +192,7 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
             WriteIndented = false
         };
+        Clients[this] = 0;
         EnsureCliWrappersExecutable();
         _fifoAgentKey = config.AgentId ?? "default";
         _queueWorktree = new QueueWorktree(_fifoAgentKey, Log);
@@ -2847,6 +2851,15 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
                 }
             }
 
+            // A session a person opens in the repository's folder starts from the latest version of its branch. Before the
+            // review's photo, so the commits it brings are not taken for the session's work.
+            FolderUpdate? folder = null;
+            if (message.UpdateFolder && _config.AllowFileWrite && checkout is null && localTest is null && worktree is null && sandbox is null)
+            {
+                try { folder = await FolderUpdater.UpdateAsync(cwd, () => AnyCliInTurn(ptySessionId, cwd), Log, ct); }
+                catch (Exception ex) when (ex is not OperationCanceledException) { Log($"Folder not updated before PTY {ptySessionId}: {ex.Message}"); }
+            }
+
             // In a container from here on, or not at all: every reason not to start one refuses the terminal.
             SandboxTerminal? sandboxed = null;
             if (sandbox is not null)
@@ -2984,7 +2997,7 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
                     else
                         Log($"PTY {ptySessionId}: the worktree setup is not run by {shell}");
                 }
-                await SendAsync(session.StartedMessage(ptySessionId, reattached: false), ct);
+                await SendAsync(session.StartedMessage(ptySessionId, reattached: false, folder), ct);
                 Log($"PTY session {ptySessionId} started");
                 // After pty.started: the backend knows the PTY when its place arrives
                 var startedIn = _ptyCwd[ptySessionId];
@@ -3311,6 +3324,17 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
         try { full = Path.GetFullPath(cwd); }
         catch { full = cwd; }
         return _ptyCwd.Any(entry => entry.Key != ptySessionId && entry.Value == full && _cliStates.Busy(entry.Key));
+    }
+
+    /// <summary>Whether a CLI is in the middle of a turn in <paramref name="cwd"/>, in a terminal of any agent of this
+    /// process: the agents of a repository share its folder.</summary>
+    private static bool AnyCliInTurn(string ptySessionId, string cwd)
+    {
+        string full;
+        try { full = Path.GetFullPath(cwd); }
+        catch { full = cwd; }
+        return Clients.Keys.Any(client => client._ptyCwd.Any(entry =>
+            entry.Key != ptySessionId && entry.Value == full && client._cliStates.InTurn(entry.Key)));
     }
 
     /// <summary>A fix is about to be typed in a terminal that is still open: photo of the folder first, then the
@@ -3903,6 +3927,7 @@ public partial class WebSocketClient : IAsyncDisposable, IUpdateClient
 
     public async ValueTask DisposeAsync()
     {
+        Clients.TryRemove(this, out _);
         _updates?.Detach(this);
         StopHeartbeat();
         _outgoing.Dispose();

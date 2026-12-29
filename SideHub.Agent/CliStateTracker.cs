@@ -84,6 +84,10 @@ public sealed class CliStateTracker
         _states.TryGetValue(ptySessionId, out var state) && state.State == CliStates.Working
         && !_finishingTurns.ContainsKey(ptySessionId);
 
+    /// <summary>Whether the PTY's CLI is in the middle of a turn: <see cref="Busy"/>, or waiting for an answer to go on.</summary>
+    public bool InTurn(string ptySessionId) =>
+        Busy(ptySessionId) || (_states.TryGetValue(ptySessionId, out var state) && state.State == CliStates.WaitingInput);
+
     /// <summary>The CLI exited or the PTY closed: nothing is known any more.</summary>
     public void Clear(string ptySessionId)
     {
