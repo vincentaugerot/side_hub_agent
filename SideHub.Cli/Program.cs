@@ -62,7 +62,7 @@ if (args.Length < 2 && !isWhoami)
     Console.Error.WriteLine("Usage: sidehub-cli <domain> <action> [options]");
     Console.Error.WriteLine("       sidehub-cli launch [--prompt-env | --prompt-base64 <b64>] <claude|codex|agy|copilot|gemini> [args...]");
     Console.Error.WriteLine("       sidehub-cli whoami [--json]");
-    Console.Error.WriteLine("Domains: cockpit, run, drive, sqlite, table, task, workspace, repository, automation, campaign, contact, scheduler, workflow, test, review, approval, queue, outgoing, secret, mcp, okf");
+    Console.Error.WriteLine("Domains: cockpit, run, drive, sqlite, table, task, workspace, repository, automation, campaign, contact, audience, scheduler, workflow, test, review, approval, queue, outgoing, secret, mcp, okf");
     Console.Error.WriteLine("  cockpit now");
     Console.Error.WriteLine("  cockpit usage [--since <30d|date>] [--until <date>] [--by day|workspace|repository|agent|model|user|origin] [--split origin|workspace|provider] [--tz <IANA zone>]");
     Console.Error.WriteLine("  cockpit reliability [--since <7d|date>] [--until <date>]");
@@ -146,6 +146,8 @@ if (args.Length < 2 && !isWhoami)
     Console.Error.WriteLine("  contact comment <contact> [--text \"...\" | --text-file <path>] [--kind note|call] [--remind yyyy-MM-dd]");
     Console.Error.WriteLine("  contact reminder-done <commentId> | reminder-postpone <commentId> --on yyyy-MM-dd");
     Console.Error.WriteLine("  contact refuse <contact>   (no campaign of the workspace writes to it any more)");
+    Console.Error.WriteLine("  audience list [--since 7d|30d|90d]   (the websites the workspace follows and their visits)");
+    Console.Error.WriteLine("  audience show <site> [--since 7d|30d|90d]   (<site>: its name, its domain or its id)");
     Console.Error.WriteLine("  scheduler list [--active | --paused]");
     Console.Error.WriteLine("  scheduler get <id>");
     Console.Error.WriteLine("  scheduler create --title \"...\" (--prompt \"...\" | --workflow <id>) --cron \"...\" [--agent <id>] [--description \"...\"] [--provider <provider>]");
@@ -350,6 +352,8 @@ try
         ("contact", "reminder-done") => await ContactCommands.CloseReminderAsync(client, restArgs, jsonOutput),
         ("contact", "reminder-postpone") => await ContactCommands.PostponeReminderAsync(client, restArgs, jsonOutput),
         ("contact", "refuse") => await ContactCommands.RefuseAsync(client, restArgs, jsonOutput),
+        ("audience", "list") => await AudienceCommands.ListAsync(client, restArgs, jsonOutput),
+        ("audience", "show") => await AudienceCommands.ShowAsync(client, restArgs, jsonOutput),
         ("scheduler", "list") => await SchedulerCommands.ListAsync(client, restArgs, jsonOutput),
         ("scheduler", "get") => await SchedulerCommands.GetAsync(client, restArgs, jsonOutput),
         ("scheduler", "create") => await SchedulerCommands.CreateAsync(client, restArgs, jsonOutput),

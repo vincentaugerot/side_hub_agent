@@ -1019,6 +1019,12 @@ public class SideHubApiClient : IDisposable
     public Task<JsonElement> DetachCampaignAutomationAsync(string campaignId, string workflowId) =>
         SendJsonAsync(HttpMethod.Delete, $"api/campaigns/{campaignId}/automations/{workflowId}", null);
 
+    /// <summary><c>{ days, enabledWorkspaceIds, sites }</c>: the websites the workspace follows, with the totals of the period.</summary>
+    public Task<JsonElement> ListAudienceAsync(int days) => ReadAsync($"api/audience/sites?workspaceIds={_workspaceId}&days={days}");
+
+    /// <summary>One website, with its pages, sources, countries, devices and events.</summary>
+    public Task<JsonElement> GetAudienceSiteAsync(string siteId, int days) => ReadAsync($"api/audience/sites/{siteId}?days={days}");
+
     public Task<JsonElement> ListContactsAsync() => ReadAsync($"api/contacts?workspaceIds={_workspaceId}");
 
     /// <summary>The card of a company: <c>{ contact, comments, canWrite }</c>, as every change below gives it back.</summary>
